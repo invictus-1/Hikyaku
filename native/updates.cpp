@@ -189,3 +189,9 @@ extern "C" bool show_update(const wchar_t* version) {
   }
   return true;
 }
+
+// Runs on the same UI thread as notice_proc. A manually requested sample
+// is independent of the automatic reminder preference.
+extern "C" void dismiss_reminder() {
+  if (notice && !preview) DestroyWindow(notice);
+}

@@ -1,0 +1,52 @@
+"""Exercise the retained-data checks without creating files or launching transfer apps."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import compare
+import device_compare
+import device_trial
+import report
+import restart_audit
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_restart_needs_all_logs_before_boot_with_margin(self):
+        t = 10**18
+        old = t - 62_000_000_000
+        self.assertTrue(restart_audit.logs_precede_boot([old], t, 1000))
+        self.assertFalse(restart_audit.logs_precede_boot([old, t], t, 1000))
+        self.assertFalse(restart_audit.logs_precede_boot([old + 10**9], t, 1000))
+
+    def test_inaccessible_directory_is_not_empty(self):
+        with patch.object(Path, "iterdir", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                compare.manifest(ROOT)
+
+    def test_device_order_and_budget(self):
+        schedule = list(device_compare.schedule())
+        self.assertEqual(len({name for _, _, name in schedule}), 25)
+        sample = list(device_trial.payload().values())[:12]
+        size = sum(map(len, sample))
+        self.assertEqual((len(sample), size), report.USB["usb-mixed"])
+        self.assertLessEqual(size * len(schedule), 120 * compare.MiB)
+        for i in range(5):
+            self.assertEqual({e for _, e, _ in schedule[i::5]}, set(compare.APPS))
+            self.assertEqual({e for r, e, _ in schedule if r == i + 1}, set(compare.APPS))
+
+    def test_report_rejects_incomplete_and_duplicate_trials(self):
+        log = ROOT / "docs" / "usb.jsonl"
+        report.dataset(log, report.USB)
+        rows = log.read_text(encoding="utf8").splitlines()
+        for bad in (rows[:-1], rows + rows[:1]):
+            with patch.object(Path, "read_text", return_value="\n".join(bad)):
+                with self.assertRaises(ValueError):
+                    report.dataset(log, report.USB)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,7 +28,7 @@
 - [x] Add manual checks and optional daily GitHub checks while Hikyaku is open or minimized.
 - [x] Implement a small bottom-right update notice after a file copy or cut. Limit reminders to once per day.
 - [x] Verify hidden reminder geometry on both 150% monitors and suppression while Windows reports busy.
-- [ ] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled.
+- [ ] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled. Hidden windows passed dismissal, opt-out and focus checks at 96 and 144 DPI. Windows still reported busy for the visible test.
 - [x] Revalidate the original Explorer action and file selection at transfer start and the clipboard and folder after conflict review.
 - [ ] Validate live automatic Ctrl+C and Ctrl+X followed by paste, including stale selections, Explorer tabs, desktop destinations, conflicting names and cancellation. [Two-tab automatic copy, Keep both, Cancel, stale tab and stale clipboard checks passed](docs/explorer.md#two-tab-copy-trial). Live automatic cut and desktop pastes remain open.
 - [x] Investigate a supported on-demand Explorer extension for context menus and drag-and-drop. [Document the supported actions](docs/explorer.md) and preserve a direct Explorer fallback. The extension itself is proposed.
@@ -43,7 +43,7 @@
 - [x] Compare verified mixed copies at 1, 2, 4, 8, 16 and 32 workers over six rotations.
 - [x] Test scheduling BLAKE3 on existing file workers. Retain the change for lower CPU time and peak working set on the mixed workload.
 - [x] Instrument setup, copying, flushing and verification separately. See [phase timings](docs/benchmark.md#verified-copy-phases).
-- [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations.
+- [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations. The [25-run USB comparison](docs/benchmark.md#usb-comparison) covers a smaller warm workload on a second drive. The full matrix remains open.
 - [x] Measure responsiveness while pausing and canceling large jobs. Compare worker policies across device types. [NVMe](docs/benchmark.md#small-device-trial) and [removable NTFS](docs/benchmark.md#removable-ntfs) trials passed with independent verification.
 
 **Exit criteria** · Publish medians, ranges, build identifiers and independent checksums. Label inconclusive results and slower cases. Compare equivalent verification settings.

@@ -54,6 +54,8 @@ Open **Settings → Check for updates** to see the installed version, last succe
 
 Daily checks and file reminders are on by default and can be switched off separately. While open or minimized, Hikyaku checks the public GitHub API over HTTPS. When an update is available, copying or cutting files can show a six-second reminder in the lower-right corner of the active monitor, at most once a day. Click the notice to view releases or use × to dismiss it.
 
+Turning reminders off closes an active automatic notice immediately. A manual preview stays available. Hikyaku suppresses automatic notices when the saved check is at least a week old or dated in the future.
+
 Use **Preview** to try a labelled sample without changing your reminder schedule or opening a browser. Windows can suppress it during full-screen use. The reminder checks for the Windows file clipboard format without reading file names or contents. A copy or cut never triggers a network request. Closing Hikyaku stops both features. There is no background service or startup entry.
 
 ## Checksums
@@ -77,6 +79,8 @@ Rust workers process files in parallel, largest first. Automatic mode checks the
 More workers can slow a single disk down. Try 1–2 for a mechanical disk or a busy share, then measure on your own hardware. The live graph tracks bytes processed, including read-back. The final speed is payload bytes divided by elapsed time.
 
 In the [75-run Windows Shell and TeraCopy comparison](docs/benchmark.md), Hikyaku had the lowest copy-only median for each workload on one Windows 11 NVMe system. With BLAKE3 read-back, Hikyaku led on small files and the 1 GiB file. TeraCopy led on mixed files. Open the [offline comparison chart](docs/compare.html) in a browser to inspect all five trials per mode, CPU time and peak memory. The smaller [throughput smoke test](tests/files.rs) creates a 256 MiB test file and compares it byte for byte.
+
+On a slow USB flash drive, Hikyaku's median verified operation took 1.503 seconds versus 1.906 for TeraCopy. Windows Shell led copy-only operations at 1.123 seconds. These short tests used a 4.70 MiB sample. See the [USB measurements and limits](docs/benchmark.md#usb-comparison) and [offline chart](docs/usb.html).
 
 ## Build on Windows
 

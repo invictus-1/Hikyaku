@@ -18,6 +18,7 @@ unsafe extern "C" {
     fn release_page() -> bool;
     fn listen_updates(enabled: bool, signal: extern "C" fn()) -> bool;
     fn show_update(version: *const u16) -> bool;
+    fn dismiss_reminder();
 }
 // A null version is a labelled sample. It never consumes a real reminder.
 pub fn preview() -> bool {
@@ -105,12 +106,14 @@ impl Preferences {
     fn should_check(&self, t: u64) -> bool {
         self.automatic && (t < self.attempted || t - self.attempted >= DAY)
     }
-    fn should_remind(&self, t: u64) -> bool {
+    fn reminder_current(&self, t: u64) -> bool {
         self.reminders
             && self.newer()
             && self.checked > 0
-            && t.saturating_sub(self.checked) < 7 * DAY
-            && t.saturating_sub(self.reminded) >= DAY
+            && t.checked_sub(self.checked).is_some_and(|age| age < 7 * DAY)
+    }
+    fn should_remind(&self, t: u64) -> bool {
+        self.reminder_current(t) && t.saturating_sub(self.reminded) >= DAY
     }
 }
 pub struct Updates {
@@ -150,7 +153,11 @@ impl Updates {
         key: Option<&RegKey>,
         proxy: EventLoopProxy<Msg>,
     ) -> Value {
-        self.wake = Instant::now() + Duration::from_secs(3600);
+        // Repeated copy events on a busy desktop must not postpone the
+        // scheduled release check indefinitely.
+        if cmd == "tick" {
+            self.wake = Instant::now() + Duration::from_secs(3600);
+        }
         let t = now();
         match cmd {
             "prefs" => {
@@ -194,7 +201,13 @@ impl Updates {
         self.state()
     }
     fn arm(&mut self) {
-        if !unsafe { listen_updates(self.prefs.should_remind(now()), file_selection) } {
+        let t = now();
+        // A reminder just shown is in cooldown. Disarm the clipboard
+        // listener but keep that notice until dismissal or expiry.
+        if !self.prefs.reminder_current(t) {
+            unsafe { dismiss_reminder() };
+        }
+        if !unsafe { listen_updates(self.prefs.should_remind(t), file_selection) } {
             self.error = Some("File reminders are unavailable. Check manually in Settings.");
         }
     }
@@ -313,6 +326,32 @@ mod tests {
                         (rect.right - 10) as isize | (16 << 16),
                     );
                     assert_eq!(IsWindow(popup), 0);
+                    let version = windows_sys::w!("99.0.0");
+                    let alert = prepare_update(monitor, version);
+                    assert!(!alert.is_null() && IsWindowVisible(alert) == 0);
+                    let mut updates = Updates {
+                        prefs: Preferences {
+                            checked: now(),
+                            reminded: now(),
+                            latest: "99.0.0".into(),
+                            ..Default::default()
+                        },
+                        busy: false,
+                        error: None,
+                        wake: Instant::now(),
+                    };
+                    updates.arm();
+                    assert_ne!(IsWindow(alert), 0, "cooldown closed its own notice");
+                    updates.prefs.reminders = false;
+                    updates.arm();
+                    assert_eq!(IsWindow(alert), 0, "disabled notice remained open");
+                    assert!(updates.error.is_none());
+                    let sample = prepare_update(monitor, null());
+                    assert!(!sample.is_null());
+                    updates.arm();
+                    assert_ne!(IsWindow(sample), 0, "manual sample was dismissed");
+                    SendMessageW(sample, WM_RBUTTONUP, 0, 0);
+                    assert_eq!(IsWindow(sample), 0);
                 }
             }
             assert_eq!(GetForegroundWindow(), foreground);
@@ -401,7 +440,9 @@ mod tests {
             ..Default::default()
         };
         assert!(p.should_remind(t));
+        assert!(!p.should_remind(t - 1), "future check timestamp");
         p.reminded = t;
+        assert!(p.reminder_current(t));
         assert!(!p.should_remind(t + DAY - 1));
         assert!(!p.should_check(t + DAY - 1));
         assert!(p.should_check(t + DAY));

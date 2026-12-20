@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Hikyaku · Windows transfer benchmark</title>
+<title>Hikyaku · @TITLE@</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#ecf5f8;background:#0c121b;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color-scheme:dark;font-variant-numeric:tabular-nums}
 main{width:min(980px,94vw);margin:30px auto 60px}header{isolation:isolate;position:relative;overflow:hidden;border-radius:19px;background:#101720;padding:29px 32px}
@@ -32,8 +32,8 @@ table{margin:10px 0 2px;border-collapse:collapse;width:100%;font-size:13px;white
 <body>
 <main>
 <header>@SCENE@<div class="brand">飛脚　HIKYAKU　/　0.2 PREVIEW</div>
-<h1>Windows transfer benchmark</h1>
-<p>75 runs　·　36,025 files　·　30.67 GiB</p><p>Single NVMe drive　·　Windows 11</p></header>
+<h1>@TITLE@</h1>
+<p>@TOTAL@</p><p>@DRIVES@　·　Windows 11</p></header>
 <nav aria-label="Chart controls">
 <div class="options"><button data-mode="verify" aria-pressed="true">BLAKE3</button><button data-mode="copy" aria-pressed="false">Copy only</button><button data-mode="audit" aria-pressed="false">Copy + SHA-256</button></div>
 <select id="metric" aria-label="Measurement"><option>Operation time</option><option>Launch to exit</option><option>CPU time</option><option>Peak working set</option></select>
@@ -45,14 +45,14 @@ table{margin:10px 0 2px;border-collapse:collapse;width:100%;font-size:13px;white
 <p id="method"></p>
 <p id="scope"></p>
 <p>Windows Shell uses IFileOperation with dialogs suppressed. Hikyaku uses its release engine with conflict review enabled. TeraCopy uses a separate portable profile per mode. All runs use fresh empty destinations. The source manifest warms the cache.</p>
-<p>Single-machine preview data only. The report covers file copies. It makes no claim about long-term durability, moves or replacement safety.</p>
+<p>Single-machine preview data only. The report covers file copies. It makes no claim about long-term durability, moves or replacement safety.@CACHE@</p>
 </footer>
 </main>
 <script>
 "use strict";
 const data=@DATA@;
 const engines={Off:["Hikyaku","#80dfc7"],BLAKE3:["Hikyaku","#80dfc7"],shell:["Windows Shell","#91bcff"],tera:["TeraCopy","#f8bd84"],"tera-verify":["TeraCopy","#f8bd84"]};
-const names={small:["Small files","1,200 × 8 KiB　·　9.38 MiB"],mixed:["Mixed files","240 files　·　222.83 MiB"],large:["Large file","1 file　·　1 GiB"]};
+const names=data["usb-mixed"]?{"usb-mixed":["Mixed files on removable NTFS","12 files　·　4.70 MiB"]}:{small:["Small files","1,200 × 8 KiB　·　9.38 MiB"],mixed:["Mixed files","240 files　·　222.83 MiB"],large:["Large file","1 file　·　1 GiB"]};
 const el=id=>document.getElementById(id);
 const metric=el("metric");
 let mode="verify";

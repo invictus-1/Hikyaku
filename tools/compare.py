@@ -90,14 +90,21 @@ def plain(path):
 
 def manifest(root):
     data = {}
-    for p in plain(root).rglob("*"):
-        plain(p)
-        key = str(p.relative_to(root))
-        if p.is_dir():
-            data[key] = None
-        else:
-            with p.open("rb") as f:
-                data[key] = (p.stat().st_size, hashlib.file_digest(f, "sha256").hexdigest())
+    # Explicit enumeration propagates access failures even inside an expected
+    # empty directory. Check reparse points before descending.
+    pending = [plain(root)]
+    while pending:
+        for p in pending.pop().iterdir():
+            info = plain(p).lstat()
+            key = str(p.relative_to(root))
+            if stat.S_ISDIR(info.st_mode):
+                data[key] = None
+                pending.append(p)
+            elif stat.S_ISREG(info.st_mode):
+                with p.open("rb") as f:
+                    data[key] = (info.st_size, hashlib.file_digest(f, "sha256").hexdigest())
+            else:
+                raise ValueError(f"Unsupported entry in fixture: {key}")
     return data
 
 

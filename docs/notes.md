@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · USB comparison and reminder checks
+
+**Device comparison** · [Five rounds on a flash drive](benchmark.md#usb-comparison) produced 300 copies across Hikyaku, the Windows Shell and TeraCopy. The independent reread matched 684 completed files and three partial prefixes including the earlier worker trial. Total retained payload was 279.86 MiB. Hikyaku led the verified median and Windows Shell led copy-only. All 18 views of the two offline charts matched their logs.
+
+**Reminder behavior** · Turning reminders off dismisses an automatic notice immediately. The cooldown stops subsequent notices without dismissing the current one. A manually requested sample remains independent. A future-dated last check cannot trigger an automatic reminder. Clipboard events leave the scheduled check time unchanged.
+
+**Desktop coverage** · Hidden native windows passed on both displays at 144 DPI and in a 96 DPI compatibility context. Checks exercised cooldown, disabling, preview dismissal, close-button behavior, focus and clipboard sequence. Windows continued to report busy. A visible reminder with Hikyaku minimized, additional physical scaling settings and an actual newer stable release still need testing.
+
+**Retained files** · The [read-only audit](benchmark.md#checking-retained-nvme-results-after-a-restart) rejected a post-restart claim during the original boot. A separate ordinary reread matched all 60,993 output files across 155 runs and their sources against regenerated SHA-256 data. Coverage is limited to the five published NVMe suites and their primary streams. No restart, power loss or removable-media disconnect was simulated.
+
 ## 20 December 2026 · Removable drive validation
 
 Windows opened the USB folder and returned its normalized NT device path and volume-relative name. Translating the same handle into DOS and volume GUID names failed with error 5. The cause of that translation failure is unknown. No changes were made to Windows access rules or endpoint protection.

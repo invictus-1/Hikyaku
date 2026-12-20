@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 from compare import BASE, MiB, plain, manifest
+import device_compare
 
 EXE = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release/examples/device.exe"
 POLICIES = (0, 1, 2, 4)
@@ -75,20 +76,21 @@ def main():
     mode.add_argument("--retry-empty", metavar="TRIAL",
                       help="Reuse an empty output folder after a preflight failure")
     mode.add_argument("--audit", metavar="TRIAL", help="Read-only check of a retained trial")
+    mode.add_argument("--compare", metavar="TRIAL", help="Add a 25-run Shell and TeraCopy comparison to a completed USB trial")
     args = parser.parse_args()
     dest = plain(args.destination)
     # A drive root has no components to resolve. Windows can deny opening
     # the root handle even when a new child directory can be created.
     if not dest.is_absolute() or dest != Path(dest.anchor):
         dest = dest.resolve(strict=True)
-    tag = args.audit or args.retry_empty or f"Hikyaku-trial-{time.time_ns()}"
+    tag = args.audit or args.compare or args.retry_empty or f"Hikyaku-trial-{time.time_ns()}"
     if not re.fullmatch(r"Hikyaku-trial-[0-9]{12,}", tag):
         parser.error("Expected the generated trial name only")
     serial, kind = volume(Path(dest.anchor))
     source, out = BASE / tag, dest / tag
     data, block = payload(), large()
     expected = {name: digest(content) for name, content in data.items()}
-    if not args.audit:
+    if not args.audit and not args.compare:
         if not EXE.is_file() or not dest.is_dir() or source == out:
             parser.error("Build the release device helper and choose a separate target folder")
         if shutil.disk_usage(dest).free < 512*MiB:
@@ -130,12 +132,28 @@ def main():
                     raise ValueError("Engine totals differ from independent results")
                 print(json.dumps(row), file=log, flush=True)
                 print(row, "SHA-256 OK", flush=True)
-    if {p.name for p in plain(out).iterdir()} != {name for name, _ in runs()}:
+    folders = {p.name for p in plain(out).iterdir()}
+    batches = {name for name in folders if re.fullmatch(r"compare-[0-9]{12,}", name)}
+    if folders - batches != {name for name, _ in runs()}:
         raise ValueError("Unexpected or missing trial folders")
     inspect_source(source, expected, block)
     for name, _ in runs():
         check(out / name, expected, block)
     print(f"{ROUNDS*len(POLICIES)*len(data)} verified files, {ROUNDS} matching partials, all sources intact")
+    sample = dict(list(data.items())[:12])
+    hashes = {name: expected[name] for name in sample}
+    if batches != {p.name for p in plain(source).glob("compare-*")} or len(batches) > 1:
+        raise ValueError("Unexpected or missing comparison batch")
+    for batch in batches:
+        device_compare.audit(source / batch, out / batch, hashes)
+    if args.compare:
+        if batches or kind != 2 or dest != Path(dest.anchor):
+            parser.error("Choose an existing removable trial without a comparison")
+        def check_volume():
+            if volume(dest) != (serial, kind):
+                raise ValueError("Device changed")
+            subprocess.run([EXE, plain(out), "--check"], check=True, stdout=subprocess.DEVNULL)
+        device_compare.benchmark(source, out, sample, hashes, check_volume)
 
 
 if __name__ == "__main__":
