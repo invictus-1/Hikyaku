@@ -1,6 +1,6 @@
 # Windows copy benchmark · Hikyaku 0.2 preview
 
-**Testing paused.** These 75 runs used fresh destinations with Skip existing. They preceded the final automatic cut and conflict-dialog changes. The follow-up test of the automatic collision scan could not start because the Rust toolchain's Cargo executable was missing. A separate conflict test later had a recovery file quarantined and the corresponding new destination was no longer present. Do not use this preview for important files.
+**Historical results · distribution on hold.** These 75 runs used fresh destinations with Skip existing. They preceded the final automatic cut and conflict-dialog changes. The follow-up test of the automatic collision scan could not start because the Rust toolchain's Cargo executable was missing. Cargo has since been repaired. The new read-only recheck and checksum journal changes have yet to be benchmarked. A separate conflict test later had a recovery file quarantined and the corresponding new destination was no longer present. Do not use this preview for important files.
 
 The test used one local NVMe volume, Windows 11 with Explorer 10.0.26100.10248, 32 available logical processors, and the installed TeraCopy executable with file version 4.0.0.11. The results cover this PC under normal caching. No other drive or network share was tested.
 

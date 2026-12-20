@@ -14,11 +14,17 @@ pub(super) struct Snapshot {
     pub root: PathBuf,
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
+pub(super) struct Proof {
+    pub hash: String,
+    pub streams: Vec<(String, String)>,
+}
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub(super) enum Event {
     Partial(usize, PathBuf, u64, u32),
     Swap(usize, PathBuf),
     Published(usize, PathBuf, Option<PathBuf>),
     Finished(usize),
+    Checked(usize, Proof),
     Closed,
 }
 #[derive(Default)]
@@ -27,6 +33,7 @@ pub(super) struct State {
     pub previous: Option<PathBuf>,
     pub published: Option<(PathBuf, Option<PathBuf>)>,
     pub done: bool,
+    pub proof: Option<Proof>,
 }
 pub(super) struct Journal {
     pub writer: Mutex<File>,
@@ -84,9 +91,12 @@ impl Journal {
         Ok(())
     }
     pub fn open(path: &Path) -> io::Result<(Self, Snapshot)> {
+        Self::load(path, true, false)
+    }
+    fn load(path: &Path, writable: bool, completed: bool) -> io::Result<(Self, Snapshot)> {
         let file = OpenOptions::new()
             .read(true)
-            .append(true)
+            .append(writable)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
@@ -99,6 +109,7 @@ impl Journal {
                 .ok_or_else(|| issue("Missing transfer plan"))?,
         )?;
         let mut states = HashMap::<usize, State>::new();
+        let mut closed = false;
         loop {
             line.clear();
             if reader.read_until(b'\n', &mut line)? == 0 {
@@ -107,6 +118,9 @@ impl Journal {
             let record = decode::<Event>(line.strip_suffix(b"\n").ok_or_else(|| {
                 issue("Interrupted journal write. Inspect files before retrying.")
             })?)?;
+            if closed {
+                return Err(issue("Unexpected records after job completion"));
+            }
             match record {
                 Event::Partial(i, p, id, volume) => {
                     states.entry(i).or_default().partial = Some((p, id, volume))
@@ -116,8 +130,26 @@ impl Journal {
                     states.entry(i).or_default().published = Some((dst, old))
                 }
                 Event::Finished(i) => states.entry(i).or_default().done = true,
-                Event::Closed => return Err(issue("Job already completed")),
+                Event::Checked(i, proof) => {
+                    let state = states.entry(i).or_default();
+                    state.done = true;
+                    state.proof = Some(proof);
+                }
+                Event::Closed => closed = true,
             }
+        }
+        if completed != closed {
+            return Err(issue(if closed {
+                "Job already completed"
+            } else {
+                "Job is incomplete"
+            }));
+        }
+        if states.keys().any(|i| *i >= snapshot.items.len())
+            || (closed
+                && (states.len() != snapshot.items.len() || states.values().any(|s| !s.done)))
+        {
+            return Err(issue("Incomplete or invalid file records"));
         }
         drop(reader);
         Ok((
@@ -137,6 +169,7 @@ pub enum Pending {
         job: Job,
         files: usize,
         completed: usize,
+        recheck: bool,
     },
     Unavailable {
         id: String,
@@ -151,28 +184,38 @@ impl Pending {
     }
 }
 pub fn pending(dir: &Path) -> io::Result<Vec<Pending>> {
+    list(dir, 0)
+}
+pub fn history(dir: &Path) -> io::Result<Vec<Pending>> {
+    list(dir, 5)
+}
+fn list(dir: &Path, recent: usize) -> io::Result<Vec<Pending>> {
     if !dir.try_exists()? {
         return Ok(vec![]);
     }
     let mut rows = vec![];
-    for de in fs::read_dir(dir)? {
-        let de = de?;
+    let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+    let mut shown = 0;
+    for de in entries {
         if !de.file_type()?.is_file() || de.path().extension().is_none_or(|s| s != "job") {
             continue;
         }
-        let mut file = File::open(de.path())?;
+        let mut file = open(&de.path(), false)?;
+        let mut closed = false;
         let end = encode(&Event::Closed)?;
         if file.metadata()?.len() >= end.len() as u64 {
             let mut tail = vec![0; end.len()];
             file.seek(io::SeekFrom::End(-(tail.len() as i64)))?;
             file.read_exact(&mut tail)?;
-            if tail == end {
+            closed = tail == end;
+            if closed && shown >= recent {
                 continue;
             }
         }
         drop(file);
         let id = de.file_name().to_string_lossy().to_string();
-        let (journal, snapshot) = match Journal::open(&de.path()) {
+        let (journal, snapshot) = match Journal::load(&de.path(), false, closed) {
             Ok(data) => data,
             Err(err) => {
                 rows.push(Pending::Unavailable {
@@ -182,24 +225,43 @@ pub fn pending(dir: &Path) -> io::Result<Vec<Pending>> {
                 continue;
             }
         };
+        let count = journal
+            .states
+            .values()
+            .filter(|s| s.proof.is_some())
+            .count();
+        if closed {
+            if count == 0 {
+                continue;
+            }
+            shown += 1;
+        }
         rows.push(Pending::Ready {
+            recheck: closed,
             id,
             job: snapshot.job,
-            files: snapshot.items.len(),
+            files: if closed { count } else { snapshot.items.len() },
             completed: journal.states.values().filter(|x| x.done).count(),
         });
     }
     rows.sort_by(|a, b| b.id().cmp(a.id()));
     Ok(rows)
 }
-pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
-    let start = Instant::now();
+#[path = "audit.rs"]
+mod audit;
+pub use audit::recheck;
+fn validate_id(id: &str) -> io::Result<()> {
     if !id
         .strip_suffix(".job")
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
     {
         return Err(issue("Invalid recovery ID"));
     }
+    Ok(())
+}
+pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
+    let start = Instant::now();
+    validate_id(id)?;
     let (
         journal,
         Snapshot {

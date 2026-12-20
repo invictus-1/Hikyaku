@@ -1,6 +1,6 @@
 # File safety in the preview
 
-**Open investigation.** An endpoint protection notification identified one quarantined recovery file after a disposable replacement test. On subsequent inspection only the previous version remained in that case. A successful read-back applies at the time it runs. Another program can quarantine or remove files afterward, and a recovery copy on the same machine is vulnerable to the same event. Testing and distribution are paused pending investigation.
+**Open investigation.** An endpoint protection notification identified one quarantined recovery file after a disposable replacement test. On subsequent inspection only the previous version remained in that case. A successful read-back applies at the time it runs. Another program can quarantine or remove files afterward, and a recovery copy on the same machine is vulnerable to the same event. Limited testing has resumed with synthetic data. Live move and replacement testing and distribution remain paused.
 
 ## Where the data goes
 
@@ -21,11 +21,19 @@ The source tree is scanned before transfer. There is no filesystem snapshot, per
 
 ## Restarting an interrupted job
 
-Copy and Move save an append-only plan and progress records in `%LOCALAPPDATA%\Hikyaku\Jobs`. These records contain file paths and sizes, including for completed jobs. They stay local and are retained. Do not share them without reviewing their contents. Checksums detect damaged records. They cannot authenticate records altered by someone who controls the account.
+Copy and Move save an append-only plan and progress records in `%LOCALAPPDATA%\Hikyaku\Jobs`. These records contain file paths, sizes and, for newly verified files, checksums and named stream names and checksums, including for completed jobs. They stay local and are retained. Do not share them without reviewing their contents. Checksums detect damaged records. They cannot authenticate records altered by someone who controls the account.
 
 Open **Recovery** from the transfer screen and review the saved route and policy. Nothing is replayed automatically. Completed records are omitted from the retry. Hikyaku checks source length and modification time, checks the identity and link count of a saved partial, then compares the full saved prefix before appending. The final staged copy gets a full read-back. A copy originally started with verification off uses BLAKE3 on resume.
 
 Files below 1 MiB and partials containing named streams restart in new staging files. If the recorded previous version exists and the destination is absent, recovery first tries to restore the previous version. Ambiguous replacement states require review. Files that were published just before a crash can already be present even if the final journal update never reached disk. Keep both may produce duplicates. A damaged or truncated journal is unavailable for replay. Preserve the original files, partials and backups for manual inspection.
+
+## Rechecking a completed transfer
+
+Choose **Recovery → Recheck** and review the recorded route. The window offers up to five recent completed jobs with saved checksums. The check opens the journal and files for reading only. A verified move produces separate results for the destination and the retained original. Keep both uses the final numbered name. Missing, unreadable or different files are reported individually.
+
+Previous destination backups, skipped files, older records without checksums and unverified copies are excluded. A resumed job can contain both verified and unverified files. Only verified entries are checked. The old destination backup is separate from the retained move original. Keep an independent copy of anything important.
+
+If a file is missing, stop further changes, inspect the paths in the report and check your security software's event history. Recheck cannot recover quarantined data or determine which program changed it.
 
 ## Testing before broader deployment
 

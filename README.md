@@ -4,9 +4,9 @@
 
 Hikyaku copies files in parallel and reads each copy back before giving it its final name. Drop in files and folders, choose a destination, and watch copy and verification progress in one window.
 
-**Windows x64 · 0.2.0 preview** &nbsp; [Build](#build-on-windows) · [File safety](docs/safety.md) · [Checksums](#checksums) · [Benchmarks](docs/benchmark.md)
+**Windows x64 · 0.2.0 preview** &nbsp; [Build](#build-on-windows) · [File safety](docs/safety.md) · [Checksums](#checksums) · [Benchmarks](docs/benchmark.md) · [Roadmap](ROADMAP.md) · [Engineering notes](docs/notes.md)
 
-**Testing paused.** Endpoint protection quarantined a recovery file during local conflict tests. The corresponding new destination was also missing after the run. The cause has not been established. Do not run this preview on personal files or restore quarantined items on the strength of these benchmark results. There is no signed release.
+**Distribution on hold.** Only limited tests with disposable data have resumed. Endpoint protection quarantined a recovery file during local conflict tests. The corresponding new destination was also missing after the run. The cause has not been established. Do not run this preview on personal files or restore quarantined items on the strength of these benchmark results. There is no signed release.
 
 ## Using Hikyaku
 
@@ -16,6 +16,8 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 4. Press Start. Pause or stop between chunks. Open **File report** to see hashes, retained paths and errors. Save a JSON report before starting another transfer.
 
 **Recovery** lists interrupted transfers and jobs with unfinished files. Choose Resume to retry the unfinished items in the saved plan. Files of at least 1 MiB can reuse a matching partial after checking its identity and comparing every saved byte with the source. Smaller files restart. Recovery always verifies the finished copy.
+
+**Recheck** in Recovery reads the saved destinations and retained move originals from up to five recent verified jobs. It compares primary data and named streams with their recorded checksums. Review the file report for missing or changed files. Rechecking never repairs, replaces or moves a file.
 
 **Move keeps a recovery copy.** Each source file is renamed in its original folder only after its copy has been verified and published. This leaves the original folders and uses space on both drives. Read [how recovery works](docs/safety.md) before using Move.
 
@@ -29,6 +31,14 @@ In Settings, choose **Explorer Ctrl + V**. It starts off and resets on exit. Lea
 - **Automatically copy and move with Hikyaku** starts a verified copy for Ctrl+C or a recovery move for Ctrl+X when you paste into a supported folder. Both use BLAKE3. If files already exist, the app pauses for a decision before copying. Ambiguous clipboard actions and active selections in the app still get a chooser. Starting a move manually requires confirmation.
 
 This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. A live two-file paste and Explorer fallback passed on Windows 11. If another shell extension handles Paste, its own chooser can appear after selecting Explorer. Other Windows builds, tab configurations and the desktop still need testing.
+
+## Updates
+
+Open **Settings → Check for updates** to see the installed version, last successful check and latest stable version. **Check now** works even with daily checks turned off. **View release** opens the [GitHub releases page](https://github.com/invictus-1/Hikyaku/releases) in your browser. Hikyaku does not install updates automatically.
+
+Daily checks and file reminders are on by default and can be switched off separately. While open or minimized, Hikyaku checks the public GitHub API over HTTPS. When an update is available, copying or cutting files can show a six-second reminder in the lower-right corner of the active monitor, at most once a day. Click the notice to view releases or use × to dismiss it.
+
+The reminder checks for the Windows file clipboard format without reading file names or contents. A copy or cut never triggers a network request. Closing Hikyaku stops both features. There is no background service or startup entry.
 
 ## Checksums
 
@@ -49,13 +59,12 @@ See the [75-run Windows Shell and TeraCopy comparison](docs/benchmark.md) for ti
 Install stable Rust for the x64 MSVC target, Visual Studio C++ Build Tools with the Windows SDK, and the Microsoft Edge WebView2 Runtime. The UI is embedded in the executable. Node.js is only needed for the optional [artwork generator](tools/art.cjs).
 
 ```powershell
-cargo build --release --locked
-cargo test --release --locked
-cargo test --release --locked --test files throughput -- --ignored --nocapture
-.\target\release\Hikyaku-Windows.exe
+cargo check --locked
+cargo test --locked --test recheck
+cargo test --locked --bin Hikyaku-Windows
 ```
 
-Tests write to a unique location under `local/` and retain fixtures. The optional speed test uses roughly 1 GiB. Run on NTFS for alternate data stream coverage.
+These are limited development checks. Keep live move and replacement testing on hold during the [investigation](docs/notes.md). Tests write to a unique location under `local/` and retain fixtures. The optional speed test uses roughly 1 GiB. Run on NTFS for alternate data stream coverage.
 
 ## Project
 

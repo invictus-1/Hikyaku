@@ -21,8 +21,8 @@ use std::{
 use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::*};
 #[path = "journal.rs"]
 mod journal;
-use journal::{Event, Journal, State};
-pub use journal::{Pending, pending, resume};
+use journal::{Event, Journal, Proof, State};
+pub use journal::{Pending, history, pending, recheck, resume};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -530,14 +530,27 @@ fn dispatch(
                             hash: String::new(),
                             detail: String::new(),
                         };
-                        let task = Task {
+                        let mut task = Task {
                             index: *i,
                             modified: item.modified,
                             approved: item.approved,
                             journal,
+                            streams: vec![],
                         };
-                        let result = process(job, c, &mut e, &mut buf, parallel, &task)
-                            .and_then(|_| task.save(Event::Finished(*i), false));
+                        let result = process(job, c, &mut e, &mut buf, parallel, &mut task)
+                            .and_then(|_| {
+                                if task.journal.is_some()
+                                    && matches!(e.status.as_str(), "Verified" | "Moved")
+                                {
+                                    let proof = Proof {
+                                        hash: e.hash.clone(),
+                                        streams: std::mem::take(&mut task.streams),
+                                    };
+                                    task.save(Event::Checked(*i, proof), false)
+                                } else {
+                                    task.save(Event::Finished(*i), false)
+                                }
+                            });
                         if let Err(err) = result {
                             e.status = "Failed".into();
                             e.detail = format!("{err} {}", e.detail);
@@ -574,8 +587,12 @@ fn pump(
     counter: Option<&AtomicU64>,
     parallel: bool,
 ) -> io::Result<String> {
-    if parallel && buf.len() >= 8 << 20 && counter.is_some() && (alg == "BLAKE3" || alg == "Off") {
-        return pipeline(input, output, buf.len(), alg, c, counter.unwrap());
+    if parallel
+        && buf.len() >= 8 << 20
+        && (alg == "BLAKE3" || alg == "Off")
+        && let Some(counter) = counter
+    {
+        return pipeline(input, output, buf.len(), alg, c, counter);
     }
     let mut digest = (alg != "Off").then(|| hasher(alg, parallel));
     loop {
@@ -669,6 +686,7 @@ struct Task<'a> {
     modified: u64,
     approved: Option<(u64, u64)>,
     journal: Option<&'a Journal>,
+    streams: Vec<(String, String)>,
 }
 impl Task<'_> {
     fn state(&self) -> Option<&State> {
@@ -787,13 +805,28 @@ fn resume_data(
     }
     Ok(hash.finish())
 }
+// The writer still denies replacement. Check that the final name resolves
+// to that same file before renaming the source.
+fn check_publication(path: &Path, writer: &File, size: u64) -> io::Result<()> {
+    let visible = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = visible.metadata()?;
+    plain(&meta)?;
+    if meta.len() != size || identity(&visible)? != identity(writer)? {
+        return Err(issue("Final destination changed"));
+    }
+    Ok(())
+}
 fn process(
     job: &Job,
     c: &Control,
     e: &mut Entry,
     buf: &mut Vec<u8>,
     parallel: bool,
-    task: &Task,
+    task: &mut Task,
 ) -> io::Result<()> {
     let moving = matches!(job.mode, Mode::Move);
     let test = matches!(job.mode, Mode::Test);
@@ -909,6 +942,9 @@ fn process(
         if alg != "Off" {
             to.rewind()?;
             compare(&digest, &pump(&mut to, None, buf, alg, c, None, parallel)?)?;
+            if task.journal.is_some() {
+                task.streams.push((name, digest));
+            }
         }
     }
     if alg != "Off" {
@@ -985,6 +1021,12 @@ fn process(
             true,
         )?;
         c.checkpoint()?;
+        check_publication(&e.target, &out, e.size).map_err(|err| {
+            c.cancel.store(true, Relaxed);
+            issue(format!(
+                "Cannot confirm the final destination. Source left in place. {err}"
+            ))
+        })?;
         rename(&src, &save)
             .map_err(|err| issue(format!("Copy verified. Source left in place. {err}")))?;
         e.detail

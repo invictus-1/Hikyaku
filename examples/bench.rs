@@ -26,7 +26,11 @@ fn main() {
             sources: vec![src.into()],
             destination: dest.into(),
             mode: Mode::Copy,
-            conflict: if args.get(5).is_some_and(|s|s=="ask"){Conflict::Ask}else{Conflict::Skip},
+            conflict: if args.get(5).is_some_and(|s| s == "ask") {
+                Conflict::Ask
+            } else {
+                Conflict::Skip
+            },
             algorithm: kind.clone(),
             workers: args[4].parse().unwrap(),
             expected: String::new(),

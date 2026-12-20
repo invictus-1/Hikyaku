@@ -31,8 +31,16 @@
 <h3><label for="shell">Explorer Ctrl + V</label></h3>
 <select id="shell"><option value="off">Off · Use Windows</option><option value="ask">Ask each time</option><option value="auto">Automatically copy and move with Hikyaku</option></select>
 <p id="shellHelp">Applies to supported folders while Hikyaku is open or minimized. Resets on exit.</p>
-<div class="end"><span class="sub">飛脚 0.2.0 &nbsp; · &nbsp; Preview</span><button class="primary" onclick="by('settings').close()">Done</button></div></dialog>
-<dialog id="jobs"><h2>Interrupted transfers</h2><p>Resume unfinished files. Hikyaku compares saved bytes before continuing and verifies the result. Finished files stay in place.</p><div id="joblist"></div><div class="end"><button onclick="by('jobs').close()">Close</button></div></dialog>
+<div class="end"><button id="updatesOpen">Check for updates</button><div class="spacer"></div><button class="primary" onclick="by('settings').close()">Done</button></div></dialog>
+<dialog id="updates" aria-labelledby="updatesTitle">
+<h2 id="updatesTitle">Check for updates</h2>
+<div class="updateCard"><b id="installed">Hikyaku</b><p id="releaseStatus" role="status">Ready to check GitHub Releases.</p><span id="lastCheck" class="sub"></span></div>
+<label class="check"><input type="checkbox" id="autoCheck">Check GitHub daily while Hikyaku is open</label>
+<label class="check"><input type="checkbox" id="remind">Remind me when I copy or cut files</label>
+<p>When a newer version is available, a brief reminder appears at the bottom right once a day at most. Reminders work while Hikyaku is open or minimized.</p>
+<p>Only the public GitHub release is checked. File details stay on this PC. You choose when to download an update.</p>
+<div class="end"><button id="viewRelease" hidden>View release</button><button id="checkNow" class="primary">Check now</button><div class="spacer"></div><button id="updatesClose">Done</button></div></dialog>
+<dialog id="jobs"><h2>Recovery &amp; recent transfers</h2><p>Resume interrupted jobs or recheck up to five recent verified transfers. Rechecking only reads files.</p><div id="joblist"></div><div class="end"><button onclick="by('jobs').close()">Close</button></div></dialog>
 <dialog id="details"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
 <dialog id="chooser"><h2>Paste files</h2><p id="route"></p><button data-icon="folder" id="windows">Use Explorer</button><button data-icon="shield" id="choose">Use Hikyaku</button><button data-icon="copy" id="older">Hikyaku · Replace older and keep backup</button><div class="end"><button id="dismiss">Cancel</button></div></dialog>
 <dialog id="confirm"><h2 id="question"></h2><p id="explain"></p><div class="end"><button onclick="by('confirm').close()">Go back</button><button id="approve" class="primary">Continue</button></div></dialog>

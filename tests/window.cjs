@@ -65,4 +65,46 @@ for (const cut of [false,true]) {
   assert.equal(start.job.algorithm,"BLAKE3");
   w.close();
 }
-console.log("Window tests passed: automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");
+{
+  const {w,by,messages}=launch();
+  w.receive({jobs:[{id:"123-2.job",recheck:true,job:{sources:fixture.paste,destination:fixture.dest,algorithm:"SHA-256",workers:1,conflict:"both",mode:"move"},files:1,completed:1}]});
+  const action=by("joblist").querySelector("button");
+  assert.equal(action.textContent,"Recheck");
+  action.click();
+  assert.equal(by("confirm").open,true);
+  assert(!messages.some(v=>v.cmd==="recheck"));
+  by("approve").click();
+  const check=messages.find(v=>v.cmd==="recheck");
+  assert.equal(check.resume,"123-2.job");
+  assert.equal(check.job.mode,"test");
+  assert.equal(check.job.algorithm,"SHA-256");
+  assert(!messages.some(v=>v.cmd==="start"));
+  w.close();
+}
+{
+  const {w,by,messages}=launch();
+  const updates={automatic:true,reminders:true,version:"0.2.0",latest:"",checked:172800,busy:false,newer:false};
+  w.receive({updates});
+  by("gear").click();
+  by("updatesOpen").click();
+  assert.equal(by("updates").open,true);
+  assert.match(by("releaseStatus").textContent,/No public/);
+  assert(by("viewRelease").hidden);
+  by("checkNow").click();
+  assert.deepEqual(messages.at(-1),{cmd:"check"});
+  w.receive({updates:{...updates,busy:true}});
+  assert(by("checkNow").disabled);
+  w.receive({updates:{...updates,newer:true,latest:"0.3.0"}});
+  assert(!by("viewRelease").hidden);
+  assert.match(by("releaseStatus").textContent,/0.3.0/);
+  by("viewRelease").click();
+  assert.deepEqual(messages.at(-1),{cmd:"releases"});
+  by("remind").click();
+  assert.deepEqual(messages.at(-1),{cmd:"prefs",automatic:true,reminders:false});
+  w.receive({updates:{...updates,error:"Offline"}});
+  assert.equal(by("releaseStatus").textContent,"Offline");
+  by("updatesClose").click();
+  assert(!by("updates").open);
+  w.close();
+}
+console.log("Window tests passed: updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");

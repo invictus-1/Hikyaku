@@ -1,5 +1,6 @@
 #![cfg_attr(not(feature = "console"), windows_subsystem = "windows")]
 mod shell;
+mod updates;
 use hikyaku::{hash::NAMES, transfer::*};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +24,8 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 use wry::{DragDropEvent, WebViewBuilder};
 
 enum Msg {
+    Checked(Result<String, &'static str>),
+    FileSelection,
     Review(Value, std::sync::mpsc::Sender<Conflict>),
     Cmd(Value),
     Js(Value),
@@ -91,6 +94,7 @@ fn main() {
         .create_subkey("Software\\Hikyaku")
         .ok()
         .map(|r| r.0);
+    let mut updates = updates::Updates::new(settings.as_ref(), proxy.clone());
     let args = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
@@ -98,9 +102,14 @@ fn main() {
         .collect::<Vec<_>>();
     let warn = |web: &wry::WebView, s: &str| show(web, json!({"warn":s}));
     event_loop.run(move |event,_,flow|{
- *flow=ControlFlow::Wait;
  let proxy=proxy.clone();
+ if std::time::Instant::now() >= updates.wake {
+    show(&web,updates.handle("tick",&Value::Null,settings.as_ref(),proxy.clone()));
+ }
+ *flow=ControlFlow::WaitUntil(updates.wake);
  match event{
+ Event::UserEvent(Msg::Checked(result))=>show(&web,updates.finish(result,settings.as_ref())),
+ Event::UserEvent(Msg::FileSelection)=>show(&web,updates.handle("file",&Value::Null,settings.as_ref(),proxy)),
  Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
  Event::UserEvent(Msg::Js(v))=>show(&web,v),
  Event::UserEvent(Msg::Review(data,response))=>{
@@ -118,10 +127,12 @@ fn main() {
  }
  Event::UserEvent(Msg::Cmd(v))=>{
  match v["cmd"].as_str().unwrap_or(""){
+ cmd @ ("check"|"prefs"|"releases")=>show(&web,updates.handle(cmd,&v,settings.as_ref(),proxy)),
  "ready"=>{
  eprintln!("Hikyaku ready");
  let theme=settings.as_ref().and_then(|k|k.get_value::<String,_>("Theme").ok()).unwrap_or_default();
  show(&web,json!({"init":NAMES,"theme":theme,"args":args,"cores":thread::available_parallelism().map_or(1,usize::from)}));
+ show(&web,updates.handle("tick",&Value::Null,settings.as_ref(),proxy));
  window.set_visible(true);
  }
  "theme"=>if let (Some(key),Some(t))=(&settings,v["theme"].as_str()){let _=key.set_value("Theme",&t);},
@@ -158,10 +169,11 @@ fn main() {
  "jobs" if !running=>{
  let dir=jobs.clone();
  thread::spawn(move||{
- let list=dir.as_deref().ok_or_else(||std::io::Error::other("Local app data folder unavailable")).and_then(hikyaku::transfer::pending);
+ let list=dir.as_deref().ok_or_else(||std::io::Error::other("Local app data folder unavailable")).and_then(hikyaku::transfer::history);
  let _=proxy.send_event(Msg::Js(match list{Ok(rows)=>json!({"jobs":rows}),Err(e)=>json!({"warn":format!("Cannot list interrupted transfers. {e}")})}));
  });}
- "start" if !running=>{
+ "start" | "recheck" if !running=>{
+ let audit = v["cmd"]=="recheck";
  let Ok(job)=serde_json::from_value::<Job>(v["job"].clone())else{show(&web,json!({"done":true,"error":"Invalid transfer settings"}));return};
  pending=None;busy.store(true,Relaxed);running=true;
  ctl=Arc::new(Control::default());let c=ctl.clone();
@@ -170,7 +182,10 @@ fn main() {
  thread::spawn(move||{
  let result=std::panic::catch_unwind(||{
  let dir=dir.ok_or_else(||std::io::Error::other("Local app data folder unavailable"))?;
- if let Some(id)=resume_id{resume(&dir,&id,&c)}else{run_interactive(&job,&c,&dir,&|rows|{
+ if audit {
+ let id=resume_id.ok_or_else(||std::io::Error::other("Missing verification record"))?;
+ recheck(&dir,&id,&c)
+ }else if let Some(id)=resume_id{resume(&dir,&id,&c)}else{run_interactive(&job,&c,&dir,&|rows|{
  let (tx,rx)=std::sync::mpsc::channel();
  let data=json!({"collisions":rows,"moving":matches!(job.mode,Mode::Move)});
  proxy.send_event(Msg::Review(data,tx)).map_err(|_|std::io::Error::other("Window closed"))?;

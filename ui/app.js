@@ -51,6 +51,7 @@ bar.ondblclick = (e) => {
 let sources = [],
   destination = "",
   mode = "copy",
+  rechecking = false,
   running = false,
   finished = false,
   paused = false,
@@ -84,6 +85,29 @@ function theme(t) {
     .forEach((el) => el.classList.toggle("active", el.dataset.theme === t));
 }
 by("gear").onclick = () => by("settings").showModal();
+by("updatesOpen").onclick = () => by("updates").showModal();
+by("updatesClose").onclick = () => by("updates").close();
+by("checkNow").onclick = () => send("check");
+by("viewRelease").onclick = () => send("releases");
+by("autoCheck").onchange = by("remind").onchange = () => send("prefs", {
+  automatic: by("autoCheck").checked,
+  reminders: by("remind").checked,
+});
+function updateSettings(u) {
+  by("autoCheck").checked = u.automatic;
+  by("remind").checked = u.reminders;
+  by("checkNow").disabled = u.busy;
+  text("installed", "Hikyaku " + u.version + " · Installed");
+  text("checkNow", u.busy ? "Checking…" : "Check now");
+  by("viewRelease").hidden = !u.newer;
+  by("updatesOpen").classList.toggle("available", u.newer);
+  text("updatesOpen", u.newer ? "Update available" : "Check for updates");
+  text("releaseStatus", u.busy ? "Checking GitHub Releases…" :
+    u.error || (u.newer ? "Version " + u.latest + " is available." :
+    !u.checked ? "Ready to check GitHub Releases." :
+    !u.latest ? "No public stable release found." : "You’re up to date."));
+  text("lastCheck", u.checked ? "Last checked " + new Date(u.checked * 1000).toLocaleString() : "");
+}
 by("shell").onchange = (e) => {
   const setting = e.target.value;
   text("shellHelp", setting === "auto"
@@ -221,7 +245,7 @@ function confirmAction(q, why, fn) {
     fn();
   };
 }
-function startJob(resume = null,automatic = false) {
+function startJob(resume = null,automatic = false, audit = false) {
   if (!sources.length) return toast("Add files or folders first.");
   if (mode !== "test" && !destination) return pick("destination");
   const workers = Number(by("workers").value);
@@ -238,6 +262,7 @@ function startJob(resume = null,automatic = false) {
   };
   const begin = () => {
     running = true;
+    rechecking = audit;
     finished = paused = false;
     report = [];
     err = null;
@@ -255,7 +280,7 @@ function startJob(resume = null,automatic = false) {
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
-    send("start", { job, resume });
+    send(audit ? "recheck" : "start", { job, resume });
     poll();
     timer = setInterval(poll, 180);
   };
@@ -279,8 +304,8 @@ by("go").onclick = () => startJob();
 function recovery(rows) {
   const list = by("joblist");
   list.replaceChildren();
-  if (!rows.length) list.textContent = "No unfinished jobs.";
-  for (const {id,job,files,completed,problem} of rows) {
+  if (!rows.length) list.textContent = "No interrupted jobs or recent checksums.";
+  for (const {id,job,files,completed,problem,recheck} of rows) {
     const card = document.createElement("div");
     card.className = "item";
     if (problem) {
@@ -289,16 +314,33 @@ function recovery(rows) {
       continue;
     }
     const button = document.createElement("button");
-    button.textContent = "Resume";
+    button.textContent = recheck ? "Recheck" : "Resume";
     const info = document.createElement("b");
     const algorithm = job.algorithm === "Off" ? "BLAKE3" : job.algorithm;
-    info.textContent = [job.mode === "move" ? "Move" : "Copy", algorithm, completed + " / " + files + " finished"].join(" · ");
+    info.textContent = [job.mode === "move" ? "Move" : "Copy", algorithm, recheck ? files + " verified" : completed + " / " + files + " finished"].join(" · ");
+    const stamp = Number(id.split("-")[0]) / 1e6;
+    if (stamp > 1e12 && Number.isFinite(stamp)) {
+      info.textContent += " · " + new Date(stamp).toLocaleString();
+    }
     const route = document.createElement("div");
     route.className = "sub";
     route.textContent = clean(job.sources[0]) + (job.sources.length > 1 ? " + " + (job.sources.length-1) : "") + " → " + clean(job.destination);
     card.append(button,info,route);
     button.onclick = () => {
       by("jobs").close();
+      if (recheck) {
+        confirmAction("Recheck saved checksums?", route.textContent +
+          "\n\nRead the verified destinations and any retained move originals. Skipped files and previous versions are excluded. Nothing will be changed.", () => {
+            sources = job.sources;
+            destination = job.destination;
+            mode = "test";
+            by("algorithm").value = algorithm;
+            by("expected").value = "";
+            render();
+            startJob(id, false, true);
+          });
+        return;
+      }
       const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older and retain backups",replace:"Replace previously approved files and keep backups"}[job.conflict];
       confirmAction("Resume " + job.mode + "?", route.textContent + "\n\n" + policy + " · " + algorithm +
         (job.mode==="move" ? "\nVerified sources are renamed to recovery copies." : "") +
@@ -421,7 +463,7 @@ function update(s) {
         : s.skipped
           ? "Finished with skips"
           : mode === "test"
-            ? "Test complete"
+            ? (rechecking ? "Recheck complete" : "Test complete")
             : "Transfer complete"
     : paused
       ? "Paused"
@@ -441,7 +483,7 @@ function update(s) {
       ? report.find((r) => r.status === "Failed")?.detail || "See file report"
       : clean(s.phase[0]),
   );
-  text("summary", by("algorithm").value + "  ·  " + s.workers + " workers" + (s.reused ? "  ·  " + size(s.reused) + " reused" : ""));
+  text("summary", by("algorithm").value + "  ·  " + s.workers + (s.workers === 1 ? " worker" : " workers") + (s.reused ? "  ·  " + size(s.reused) + " reused" : ""));
   if (finished && report.length < s.size && report.length < Math.max(500, limit) && s.rows.length)
     poll();
   if (by("details").open && s.rows.length) details(false);
@@ -503,7 +545,8 @@ function showConflicts(rows,moving) {
   by("conflicts").showModal();
 }
 window.receive = (v) => {
-  if (v.init) {
+  if (v.updates) updateSettings(v.updates);
+  else if (v.init) {
     for (const name of [...v.init, "Off"]) by("algorithm").add(new Option(name, name));
     theme(v.theme);
     text(
