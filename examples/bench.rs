@@ -16,7 +16,7 @@ fn main() {
         assert!(p.is_absolute() && p.canonicalize().unwrap().starts_with(&root));
     }
     assert!(dest.read_dir().unwrap().next().is_none());
-    let c = Control::default();
+    let c = Control::profiled();
     let now = Instant::now();
     if kind == "shell" {
         let r = unsafe { shell_benchmark(wide(src).as_ptr(), wide(dest).as_ptr()) };
@@ -44,8 +44,15 @@ fn main() {
         );
     }
     let t = now.elapsed().as_secs_f64();
-    println!(
-        "{}",
-        serde_json::json!({"seconds":t,"workers":c.workers.load(Relaxed),"storage":unsafe{disk_kind(wide(src).as_ptr())}})
-    );
+    let mut result = serde_json::json!({"seconds":t,"workers":c.workers.load(Relaxed),"storage":unsafe{disk_kind(wide(src).as_ptr())}});
+    if kind != "shell" {
+        let timing = c.timings.as_ref().unwrap();
+        result["phase_seconds"] = serde_json::json!({
+            "setup": timing.setup_ns.load(Relaxed) as f64 / 1e9,
+            "copy_workers": timing.copy_ns.load(Relaxed) as f64 / 1e9,
+            "flush_workers": timing.flush_ns.load(Relaxed) as f64 / 1e9,
+            "verify_workers": timing.verify_ns.load(Relaxed) as f64 / 1e9,
+        });
+    }
+    println!("{result}");
 }

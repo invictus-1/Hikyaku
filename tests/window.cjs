@@ -19,6 +19,42 @@ function launch() {
   return {w,by,messages};
 }
 const fixture={paste:["D:\\input\\test.txt"],dest:"D:\\out"};
+{
+  const {w,by,messages}=launch();
+  let now=0;
+  w.performance.now=()=>now;
+  by("shell").value="auto";
+  w.receive({...fixture,cut:false,auto:true});
+  w.receive({accepted:true,policy:"ask"});
+  const stats={phase:["example","Copying"],offset:0,rows:[],bytes:10,total:100,checked:0,
+    count:1,success:0,skipped:0,failed:0,workers:1,size:0,reused:0};
+  now=1000;
+  by("pause").click();
+  assert.deepEqual(messages.at(-1),{cmd:"pause",on:true});
+  now+=60000;
+  w.receive({stats});
+  assert.equal(by("headline").textContent,"Paused");
+  by("pause").click();
+  assert.deepEqual(messages.at(-1),{cmd:"pause",on:false});
+  now+=1000;
+  by("pause").click();
+  by("cancel").click();
+  by("approve").click();
+  assert.equal(messages.at(-1).cmd,"cancel");
+  w.receive({collisions:[{source:fixture.paste[0],target:"existing",incoming:32,existing:27}],moving:false});
+  assert(!by("conflicts").open);
+  assert.deepEqual(messages.at(-1),{cmd:"resolve",choice:"cancel"});
+  now+=5000;
+  w.receive({stats});
+  assert.equal(by("headline").textContent,"Stopping…");
+  assert(by("pause").disabled && by("cancel").disabled);
+  w.receive({done:true,error:"Stopped"});
+  w.receive({stats});
+  assert.equal(by("headline").textContent,"Transfer stopped");
+  assert.equal(by("eta").textContent,"in 2.00 s");
+  assert.notEqual(by("percent").textContent,"100.0%");
+  w.close();
+}
 for (const cut of [false,true]) {
   for(const choice of ["replace","both","skip","cancel"]){
     const {w,by,messages}=launch();
@@ -112,4 +148,4 @@ for (const cut of [false,true]) {
   assert(!by("updates").open);
   w.close();
 }
-console.log("Window tests passed: updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");
+console.log("Window tests passed: pause and stop, updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");

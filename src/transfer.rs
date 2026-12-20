@@ -12,13 +12,19 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+        Condvar, Mutex,
+        atomic::{
+            AtomicU8, AtomicU64, AtomicUsize,
+            Ordering::{Acquire, Relaxed, Release},
+        },
     },
     thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::*};
+#[cfg(test)]
+#[path = "control_tests.rs"]
+mod control_tests;
 #[path = "journal.rs"]
 mod journal;
 use journal::{Event, Journal, Proof, State};
@@ -60,12 +66,27 @@ pub struct Entry {
     pub hash: String,
     pub detail: String,
 }
+const RUNNING: u8 = 0;
+const PAUSED: u8 = 1;
+const STOPPED: u8 = 2;
+
+/// Benchmark-only durations. Concurrent worker intervals can overlap.
+#[derive(Default)]
+pub struct Timings {
+    pub setup_ns: AtomicU64,
+    pub copy_ns: AtomicU64,
+    pub flush_ns: AtomicU64,
+    pub verify_ns: AtomicU64,
+}
+
 #[derive(Default)]
 pub struct Control {
     #[cfg(test)]
-    corrupt_before_readback: AtomicBool,
-    pub cancel: AtomicBool,
-    pub pause: AtomicBool,
+    corrupt_before_readback: std::sync::atomic::AtomicBool,
+    state: AtomicU8,
+    parked: Mutex<usize>,
+    wake: Condvar,
+    pub timings: Option<Timings>,
     pub total: AtomicU64,
     pub count: AtomicUsize,
     pub bytes: AtomicU64,
@@ -82,11 +103,56 @@ fn issue(s: impl Into<String>) -> io::Error {
     io::Error::other(s.into())
 }
 impl Control {
-    fn checkpoint(&self) -> io::Result<()> {
-        while self.pause.load(Relaxed) && !self.cancel.load(Relaxed) {
-            thread::sleep(Duration::from_millis(35));
+    pub fn profiled() -> Self {
+        Self {
+            timings: Some(Timings::default()),
+            ..Self::default()
         }
-        if self.cancel.load(Relaxed) {
+    }
+    fn measure<T>(&self, counter: fn(&Timings) -> &AtomicU64, work: impl FnOnce() -> T) -> T {
+        let Some(t) = &self.timings else {
+            return work();
+        };
+        let start = Instant::now();
+        let result = work();
+        counter(t).fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        result
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.transition(if paused { PAUSED } else { RUNNING });
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.state.load(Acquire) == STOPPED
+    }
+    pub fn stop(&self) {
+        self.transition(STOPPED);
+    }
+    fn transition(&self, next: u8) {
+        // Serialize the state change with entering the wait. Stop is terminal.
+        let guard = self.parked.lock().unwrap();
+        if self.state.load(Relaxed) == STOPPED {
+            return;
+        }
+        self.state.store(next, Release);
+        drop(guard);
+        if next != PAUSED {
+            self.wake.notify_all();
+        }
+    }
+    fn checkpoint(&self) -> io::Result<()> {
+        match self.state.load(Acquire) {
+            RUNNING => return Ok(()),
+            STOPPED => return Err(issue("Stopped")),
+            _ => {}
+        }
+        let mut waiting = self.parked.lock().unwrap();
+        *waiting += 1;
+        while self.state.load(Relaxed) == PAUSED {
+            waiting = self.wake.wait(waiting).unwrap();
+        }
+        *waiting -= 1;
+        if self.state.load(Relaxed) == STOPPED {
             return Err(issue("Stopped"));
         }
         Ok(())
@@ -439,6 +505,7 @@ fn prepare(
         resolved.conflict = if collisions.is_empty() {
             Conflict::Skip
         } else {
+            c.checkpoint()?;
             c.phase(&target, "Waiting for a choice");
             resolve.ok_or_else(|| issue("Conflict review required"))?(&collisions)?
         };
@@ -451,6 +518,7 @@ fn prepare(
             return Err(issue("A file cannot replace itself. Choose Keep both."));
         }
     }
+    c.checkpoint()?;
     let job = &resolved;
     let journal = if !test && !plan.items.is_empty() {
         dir.map(|d| Journal::start(d, job, &plan.items, &target))
@@ -459,6 +527,10 @@ fn prepare(
         None
     };
     let items: Vec<_> = plan.items.into_iter().enumerate().collect();
+    if let Some(t) = &c.timings {
+        t.setup_ns
+            .store(started.elapsed().as_nanos() as u64, Relaxed);
+    }
     dispatch(job, c, &items, journal.as_ref())?;
     Ok(started.elapsed())
 }
@@ -946,20 +1018,25 @@ fn process(
     }
     let (part, mut out, reused) = stage(task, e)?;
     e.detail = format!("Unpublished file retained at {}", part.display());
-    e.hash = if reused > 0 {
-        c.phase(&e.source, "Checking saved bytes");
-        resume_data(&mut src, &mut out, buf, reused, alg, c, parallel)?
-    } else {
-        pump(
-            &mut src,
-            Some(&mut out),
-            buf,
-            alg,
-            c,
-            Some(&c.bytes),
-            parallel,
-        )?
-    };
+    e.hash = c.measure(
+        |t| &t.copy_ns,
+        || {
+            if reused > 0 {
+                c.phase(&e.source, "Checking saved bytes");
+                resume_data(&mut src, &mut out, buf, reused, alg, c, parallel)
+            } else {
+                pump(
+                    &mut src,
+                    Some(&mut out),
+                    buf,
+                    alg,
+                    c,
+                    Some(&c.bytes),
+                    parallel,
+                )
+            }
+        },
+    )?;
     if out.metadata()?.len() != e.size {
         return Err(issue("Length mismatch"));
     }
@@ -976,11 +1053,19 @@ fn process(
             .create_new(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .open(stream_path(&part, &name))?;
-        let digest = pump(&mut from, Some(&mut to), buf, alg, c, None, parallel)?;
-        to.sync_all()?;
+        let digest = c.measure(
+            |t| &t.copy_ns,
+            || pump(&mut from, Some(&mut to), buf, alg, c, None, parallel),
+        )?;
+        c.measure(|t| &t.flush_ns, || to.sync_all())?;
         if alg != "Off" {
-            to.rewind()?;
-            compare(&digest, &pump(&mut to, None, buf, alg, c, None, parallel)?)?;
+            c.measure(
+                |t| &t.verify_ns,
+                || {
+                    to.rewind()?;
+                    compare(&digest, &pump(&mut to, None, buf, alg, c, None, parallel)?)
+                },
+            )?;
             if task.journal.is_some() {
                 task.streams.push((name, digest));
             }
@@ -993,10 +1078,15 @@ fn process(
             out.rewind()?;
             out.write_all(b"!")?;
         }
-        out.sync_all()?;
-        out.rewind()?;
-        let actual = pump(&mut out, None, buf, alg, c, Some(&c.checked), parallel)?;
-        compare(&e.hash, &actual)?;
+        c.measure(|t| &t.flush_ns, || out.sync_all())?;
+        c.measure(
+            |t| &t.verify_ns,
+            || {
+                out.rewind()?;
+                let actual = pump(&mut out, None, buf, alg, c, Some(&c.checked), parallel)?;
+                compare(&e.hash, &actual)
+            },
+        )?;
     }
     out.set_times(
         FileTimes::new()
@@ -1076,7 +1166,7 @@ fn process(
         }
         c.checkpoint()?;
         check_publication(&e.target, &out, e.size).map_err(|err| {
-            c.cancel.store(true, Relaxed);
+            c.stop();
             issue(format!(
                 "Cannot confirm the final destination. Source left in place. {err}"
             ))

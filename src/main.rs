@@ -114,6 +114,7 @@ fn main() {
  Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
  Event::UserEvent(Msg::Js(v))=>show(&web,v),
  Event::UserEvent(Msg::Review(data,response))=>{
+ if ctl.is_stopped(){return}
  review=Some(response);window.set_minimized(false);window.set_focus();show(&web,data);
  }
  Event::UserEvent(Msg::Paste(p))=>{
@@ -207,12 +208,12 @@ fn main() {
  let _=proxy.send_event(Msg::Finish(result.err()));
  });
  }
- "pause"=>ctl.pause.store(v["on"]==true,Relaxed),
+ "pause"=>ctl.set_paused(v["on"]==true),
  "resolve"=>if let Some(tx)=review.take(){
  let choice=match v["choice"].as_str(){Some("skip")=>Conflict::Skip,Some("both")=>Conflict::Both,Some("replace")=>Conflict::Replace,_=>Conflict::Ask};
  let _=tx.send(choice);
  },
- "cancel"=>{ctl.cancel.store(true,Relaxed);review=None;},
+ "cancel"=>{ctl.stop();review=None;},
  "stats"=>{
  let c=&ctl;let phase=c.current.lock().unwrap().clone();
  let start=v["offset"].as_u64().unwrap_or(0) as usize;

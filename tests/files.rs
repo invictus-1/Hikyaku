@@ -93,7 +93,7 @@ fn locked_source() {
 fn stop_and_overlap() {
     let mut j = files("stop");
     let c = Control::default();
-    c.cancel.store(true, Relaxed);
+    c.stop();
     assert!(run(&j, &c).is_err());
     assert_eq!(fs::read_dir(&j.destination).unwrap().count(), 0);
     j.sources = vec![j.destination.parent().unwrap().to_owned()];
@@ -151,10 +151,10 @@ fn interrupted_move() {
         while c.bytes.load(Relaxed) == 0 && !worker.is_finished() {
             std::thread::yield_now();
         }
-        c.pause.store(true, Relaxed);
+        c.set_paused(true);
         std::thread::sleep(std::time::Duration::from_millis(90));
         assert!(!worker.is_finished());
-        c.cancel.store(true, Relaxed);
+        c.stop();
         assert!(worker.join().unwrap().is_err());
     });
     assert!(j.sources[0].is_file());

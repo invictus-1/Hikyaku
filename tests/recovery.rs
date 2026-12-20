@@ -51,7 +51,7 @@ fn interrupt(dir: &Path) -> String {
         while c.bytes.load(Relaxed) == 0 && !worker.is_finished() {
             std::thread::yield_now();
         }
-        c.cancel.store(true, Relaxed);
+        c.stop();
         assert!(worker.join().unwrap().is_err());
     });
     assert_eq!(pending(&jobs).unwrap().len(), 1);

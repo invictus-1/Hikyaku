@@ -55,6 +55,7 @@ let sources = [],
   running = false,
   finished = false,
   paused = false,
+  stopping = false,
   report = [],
   pending,
   err,
@@ -264,7 +265,7 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
   const begin = () => {
     running = true;
     rechecking = audit;
-    finished = paused = false;
+    finished = paused = stopping = false;
     report = [];
     err = null;
     history = [];
@@ -379,6 +380,8 @@ by("cancel").onclick = () =>
     "Stop transfer?",
     "Completed files stay in place. Resume unfinished copies from Recovery after starting a new transfer.",
     () => {
+      if (!running) return;
+      stopping = true;
       send("cancel");
       by("cancel").disabled = true;
       by("pause").disabled = true;
@@ -418,8 +421,9 @@ function update(s) {
     done = s.bytes + s.checked,
     verify = mode !== "test" && by("algorithm").value !== "Off",
     total = s.total * (verify ? 2 : 1);
-  const elapsed = (now - start) / 1000;
-  if (!paused && dt > 0.12) {
+  const elapsed = ((paused ? pausedAt : now) - start) / 1000;
+  if (paused) previous = done;
+  if (!paused && !stopping && dt > 0.12) {
     const instant = (done - previous) / dt;
     previous = done;
     last = now;
@@ -443,7 +447,7 @@ function update(s) {
   by("bar").style.width = percent + "%";
   text(
     "speed",
-    finished ? size(s.bytes / Math.max(0.001, elapsed)) + "/s" : paused ? "Paused" : size(rate) + "/s",
+    finished ? size(s.bytes / Math.max(0.001, elapsed)) + "/s" : stopping ? "—" : paused ? "Paused" : size(rate) + "/s",
   );
   text("amount", size(s.bytes) + " / " + size(s.total));
   text("verified", verify ? size(s.checked) : "—");
@@ -452,7 +456,7 @@ function update(s) {
     "eta",
     finished
       ? "in " + elapsed.toFixed(2) + " s"
-      : rate > 0 && !paused
+      : rate > 0 && !paused && !stopping
         ? duration(Math.max(0, total - done) / rate) + " left"
         : "",
   );
@@ -466,9 +470,11 @@ function update(s) {
           : mode === "test"
             ? (rechecking ? "Recheck complete" : "Test complete")
             : "Transfer complete"
-    : paused
-      ? "Paused"
-      : s.phase[1] || "Scanning";
+    : stopping
+      ? "Stopping…"
+      : paused
+        ? "Paused"
+        : s.phase[1] || "Scanning";
   text("headline", title);
   text(
     "phase",
@@ -557,7 +563,10 @@ window.receive = (v) => {
         " logical processors. Set a positive number to override.",
     );
     add(v.args);
-  } else if (v.collisions) showConflicts(v.collisions,v.moving);
+  } else if (v.collisions) {
+    if (stopping || !running) return send("resolve", {choice:"cancel"});
+    showConflicts(v.collisions,v.moving);
+  }
   else if ("accepted" in v) accepted(v.policy,v.accepted);
   else if (v.jobs) recovery(v.jobs);
   else if (v.paste) {
@@ -582,6 +591,8 @@ window.receive = (v) => {
   } else if (v.warn) toast(v.warn);
   else if (v.done) {
     clearInterval(timer);
+    if (by("confirm").open) by("confirm").close();
+    if (by("conflicts").open) by("conflicts").close();
     running = false;
     finished = true;
     err = v.error;
