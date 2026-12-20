@@ -29,6 +29,9 @@ mod control_tests;
 mod journal;
 #[path = "manifest.rs"]
 mod manifest;
+#[path = "paths.rs"]
+mod paths;
+pub use paths::resolve_existing;
 #[cfg(test)]
 #[path = "replacement_tests.rs"]
 mod replacement_tests;
@@ -446,7 +449,7 @@ fn prepare(
         if job.destination.as_os_str().is_empty() {
             return Err(issue("Select a destination"));
         }
-        let d = job.destination.canonicalize().map_err(|error| {
+        let d = resolve_existing(&job.destination).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!(
@@ -462,7 +465,7 @@ fn prepare(
     let below = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|s| s.starts_with('\\'));
     for p in &job.sources {
         plain(&fs::symlink_metadata(p)?)?;
-        let p = p.canonicalize()?;
+        let p = resolve_existing(p)?;
         let Some(name) = p.file_name() else {
             return Err(issue("Select items inside a drive"));
         };

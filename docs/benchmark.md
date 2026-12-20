@@ -160,9 +160,34 @@ This separate warm-cache responsiveness test uses 32 files totaling 12.53125 MiB
 
 All 384 files passed independent verification. Each rotation also interrupted one 32 MiB single-worker copy. The counter remained stable for 120 ms during Pause. After Resume and Stop, each 4 MiB partial matched its source prefix and no final name existed. These are engine timings under concurrent desktop load. The automatic and explicit four-worker runs show how much timings can vary. Leave scheduling unchanged pending more evidence.
 
-The removable NTFS trial stopped at destination path validation with Windows error 5. No files were transferred to the device. There is no USB throughput result. This smaller workload does not replace the multi-engine comparison above.
+### Removable NTFS
+
+On 20 December 2026, the same trial ran from NVMe to a 16 GB USB flash drive. The first attempt stopped before any transfers when Windows denied drive-name translation. After [validating normalized paths through open handles](notes.md#20-december-2026--removable-drive-validation), the retry used the same empty folder. The [15 raw measurements](device-usb.jsonl) used helper SHA-256 `2a030fc5458ebb73842a4701e52fff827bd3bd87421bbc87b0f2f4c753294a11`.
+
+| Verified copy | Median seconds | Range seconds | Median MiB/s |
+| --- | ---: | ---: | ---: |
+| Automatic (selected two) | 2.545 | 2.428–3.789 | 4.92 |
+| One worker | 3.244 | 2.984–3.637 | 3.86 |
+| Two workers | 3.173 | 2.600–3.715 | 3.95 |
+| Four workers | 2.241 | 2.028–3.928 | 5.59 |
+
+| Single-worker interruption | Median ms | Range ms |
+| --- | ---: | ---: |
+| Pause to worker parked | 63.1 | 56.9–206.9 |
+| Resume to next write counter change | 139.5 | 57.4–230.4 |
+| Stop to worker return | 67.0 | 62.7–74.0 |
+
+All 384 copies matched regenerated SHA-256 data. Recheck verified all 384 distinct destinations against their BLAKE3 records. The three stopped trials left 4 MiB each, all matching their source prefixes with no final name. The 162.375 MiB retained payload includes those partials. All checks ran in the same Windows session. Physical disconnect and post-restart persistence remain open.
+
+The final read-only audit used helper SHA-256 `2cd3861bea12d795826fb73cc366c8ee466c1e5382e2a3a014d2bf95670f75aa`. That build added the journal audit and explicitly compared the original path spelling with the verbatim path. The timed writes preceded this last refinement.
+
+Four workers had both the fastest median and the slowest single run. Automatic and explicit two-worker runs used identical concurrency and still differed. With three samples each and overlapping ranges, leave automatic scheduling unchanged. This Hikyaku-only USB workload cannot establish a speed advantage over Explorer or TeraCopy.
+
+### Repeating the small trial
 
 Build with `cargo build --release --locked --example device` and run `python -B tools/device_trial.py <existing-destination>`. Allow 512 MiB free. The harness retains sources and results in a new local trial folder and writes outputs below a matching new destination folder. Add `--audit <trial-name>` to recheck without writing. After a preflight error, `--retry-empty <trial-name>` requires an empty destination and matching generated inputs. It creates a separate log.
+
+Run `target\release\examples\device.exe <absolute-trial-folder> --check` to check path resolution only. Use `--recheck` after all 15 trials to verify completed records, distinct paths and pending jobs. Use the matching local fixture directory and adjust the executable location if using a custom Cargo target directory.
 
 ## Reproduce
 

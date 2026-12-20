@@ -2,6 +2,14 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · Removable drive validation
+
+Windows opened the USB folder and returned its normalized NT device path and volume-relative name. Translating the same handle into DOS and volume GUID names failed with error 5. The cause of that translation failure is unknown. No changes were made to Windows access rules or endpoint protection.
+
+The [resolver](../src/paths.rs) first uses normal canonicalization. On access denial for a fully qualified removable-drive path only, it requests two normalized forms with [GetFinalPathNameByHandleW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew). It compares the root device, exact relative path, volume serial and reopened file identity. Ancestor handles reject reparse points during validation. The device name is only used for comparison. Ambiguous spelling or any missing evidence stops the operation.
+
+The [USB trial](benchmark.md#removable-ntfs) passed on the original empty test directory. The follow-up rechecked the recorded digests and the original spelling against the reopened path. Normalized paths identify an item at check time. A drive letter could still be reassigned after removal. Do not disconnect an active drive.
+
 ## 20 December 2026 · Portable preview
 
 **Scope** · Source and documentation only on GitHub. Keep the unsigned Windows x64 archive local. The [preview guide](preview.md) describes checksum checks, separate extraction and rollback. Run `python -B tools/preview.py --previous <old-exe>` from a clean commit with the locked dependencies cached. It creates a new ZIP and a separate SHA-256 file under dist. The test extracts into a fresh folder, validates all eight entries against the inputs and runs the new executable's offline self-check twice. It compares the earlier executable byte for byte without launching it. A live profile upgrade or downgrade still needs isolation.
@@ -12,7 +20,7 @@
 
 **Dependencies** · The local RustSec snapshot checked 319 locked packages against 1,663 advisories for Windows x64 without a vulnerability report. The offline scan excluded yanked-package checks. The local package includes notices for 133 target-graph Cargo dependencies and HashLib4CPP. Three packages use [upstream license text](../vendor/README.md#webview2-rs). No project license or signing identity was assumed. Review native redistribution terms before shipping.
 
-**Storage** · [New device measurements](benchmark.md#small-device-trial) cover NVMe only. The USB trial could open its new directory but Windows denied final path resolution. No path check was relaxed. A separate audit of the NVMe fixture and stopped copies passed. Post-restart checks remain outstanding.
+**Storage** · The first preview completed the [NVMe trial](benchmark.md#small-device-trial). USB validation was resolved in the subsequent build above. Post-restart checks remain outstanding.
 
 ## 20 December 2026 · Explorer tab routing
 

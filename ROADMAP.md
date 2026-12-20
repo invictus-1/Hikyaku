@@ -2,9 +2,9 @@
 
 **Updated 20 December 2026 · 0.2 preview · Distribution on hold**
 
-**21 of 29 items complete (72%)** · Safety 8/9 · Explorer and updates 6/8 · Performance 6/8 · Release 1/4. Each item counts once, regardless of effort.
+**22 of 29 items complete (76%)** · Safety 8/9 · Explorer and updates 6/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
 
-**Next goal · 80%** requires 24 completed items (83% rounded). The next three targets are the visible reminder, live Explorer handling on disposable data and the worker comparison on other device types. These need a desktop that accepts notifications, controlled Explorer trials and suitable hardware. Keep the independent post-restart audit as a separate release check. Use disposable files for preview testing.
+**Next goal · 80%** requires 24 completed items (83% rounded). Two more milestones are needed. Prioritize visible reminder and focus checks when the desktop accepts notifications, then finish the live Explorer scenarios on disposable files. Keep the independent post-restart audit as a separate release check.
 
 [Engineering notes](docs/notes.md) · [Safety and recovery](docs/safety.md) · [Benchmark evidence](docs/benchmark.md)
 
@@ -44,7 +44,7 @@
 - [x] Test scheduling BLAKE3 on existing file workers. Retain the change for lower CPU time and peak working set on the mixed workload.
 - [x] Instrument setup, copying, flushing and verification separately. See [phase timings](docs/benchmark.md#verified-copy-phases).
 - [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations.
-- [ ] Measure responsiveness while pausing and canceling large jobs. [NVMe worker and interruption trials](docs/benchmark.md#small-device-trial) passed. Removable media path validation returned Windows error 5 before copying. Compare worker policies on another device type once that check succeeds.
+- [x] Measure responsiveness while pausing and canceling large jobs. Compare worker policies across device types. [NVMe](docs/benchmark.md#small-device-trial) and [removable NTFS](docs/benchmark.md#removable-ntfs) trials passed with independent verification.
 
 **Exit criteria** · Publish medians, ranges, build identifiers and independent checksums. Label inconclusive results and slower cases. Compare equivalent verification settings.
 

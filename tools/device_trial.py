@@ -112,8 +112,9 @@ def main():
                 f.write(block)
             log_name = "results.jsonl"
         try:
-            plain(out).resolve(strict=True)
-        except OSError as error:
+            # Use the same handle-based normalization as the transfer engine.
+            subprocess.run([EXE, plain(out), "--check"], check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
             parser.error(f"Cannot verify {out}. No transfers started. {error}")
         inspect_source(source, expected, block)
         print(tag, "drive type", kind, "helper SHA-256", digest(EXE.read_bytes())[1], flush=True)

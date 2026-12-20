@@ -12,7 +12,7 @@ fn inspect(
 ) -> io::Result<String> {
     let parent = path.parent().ok_or_else(|| issue("Invalid folder"))?;
     let _guard = guard_dir(parent)?;
-    if parent.canonicalize()? != parent {
+    if resolve_existing(parent)? != parent {
         return Err(issue("Folder redirected since transfer"));
     }
     let mut file = open(path, false)?;

@@ -296,8 +296,8 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
         },
     ) = Journal::open(&dir.join(id))?;
     if !root.is_absolute()
-        || root.canonicalize()? != root
-        || job.destination.canonicalize()? != root
+        || resolve_existing(&root)? != root
+        || resolve_existing(&job.destination)? != root
     {
         return Err(issue("The destination folder has changed"));
     }
@@ -350,7 +350,7 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
             let parent = p.parent().ok_or_else(|| issue("Invalid folder"))?;
             if dirs.insert(parent.to_owned()) {
                 locks.push(guard_dir(parent)?);
-                if parent.canonicalize()? != parent {
+                if resolve_existing(parent)? != parent {
                     return Err(issue("Folder redirected since the interruption"));
                 }
             }

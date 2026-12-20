@@ -81,7 +81,7 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
     let mut wanted = parse(&text, hasher(&job.algorithm, false).finish().len())?;
     let root = &job.sources[0];
     let _root = guard_dir(root)?;
-    let base = root.canonicalize()?;
+    let base = resolve_existing(root)?;
     let mut plan = Plan {
         job,
         ctrl: c,
