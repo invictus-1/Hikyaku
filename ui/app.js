@@ -1,0 +1,458 @@
+"use strict";
+const by = (id) => document.getElementById(id),
+  text = (id, s) => (by(id).textContent = s);
+const send = (cmd, data = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...data }));
+const pick = (kind) => send("pick", { kind });
+const icons = {
+  gear: "M9 4l1-2h4l1 2 2 1 2-.4 2 3.5-1.5 1.7v4.4L21 16l-2 3.4-2-.4-2 1-1 2h-4l-1-2-2-1-2 .4L3 16l1.5-1.8V10L3 8l2-3.4L7 5z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
+  min: "M5 12h14",
+  max: "M5 5h14v14H5z",
+  x: "M5 5l14 14M19 5 5 19",
+  copy: "M9 9h12v12H9z M15 6V3H3v12h3",
+  move: "M3 12h18m-6-6 6 6-6 6M9 6l-6 6 6 6",
+  files: "M7 3h8l5 5v11H7z M15 3v6h5M3 7v15h12",
+  shield: "M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M8.5 12l2.5 2.5 5-5",
+  plus: "M12 4v16M4 12h16",
+  folder: "M2 6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z M2 10h20",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1",
+  right: "M3 12h17M14 5l7 7-7 7",
+  pause: "M7 5v14M17 5v14",
+  play: "M6 4v16l13-8z",
+  stop: "M5 5h14v14H5z",
+};
+function icon(el, name) {
+  const ns = "http://www.w3.org/2000/svg",
+    svg = document.createElementNS(ns, "svg"),
+    p = document.createElementNS(ns, "path");
+  for (const [key, value] of Object.entries({
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "stroke-width": "1.75",
+    class: "icon",
+    "aria-hidden": "true",
+  }))
+    svg.setAttribute(key, value);
+  p.setAttribute("d", icons[name]);
+  svg.append(p);
+  el.prepend(svg);
+  if (el.title) el.setAttribute("aria-label", el.title);
+}
+document.querySelectorAll("[data-icon]").forEach((el) => icon(el, el.dataset.icon));
+const bar = document.querySelector(".bar");
+bar.onmousedown = (e) => {
+  if (!e.target.closest("button") && e.button === 0) send("drag");
+};
+bar.ondblclick = (e) => {
+  if (!e.target.closest("button")) send("max");
+};
+let sources = [],
+  destination = "",
+  mode = "copy",
+  running = false,
+  finished = false,
+  paused = false,
+  report = [],
+  pending,
+  err,
+  stats,
+  limit = 100,
+  timer,
+  toastTimer;
+let start, last, previous, history, rate, ticks, pausedAt;
+const clean = (p) =>
+  String(p || "")
+    .replace(/^\\\\\?\\UNC\\/, "\\\\")
+    .replace(/^\\\\\?\\/, "");
+const leaf = (p) => clean(p).split(/[\\/]/).pop();
+function toast(s) {
+  const el = by("toast");
+  el.textContent = s;
+  el.hidden = false;
+  if (document.querySelector("dialog[open]")) document.querySelector("dialog[open]").append(el);
+  else document.body.append(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 4500);
+}
+function theme(t) {
+  if (!["pine", "dusk", "snow"].includes(t)) t = "pine";
+  document.body.className = t;
+  document
+    .querySelectorAll("[data-theme]")
+    .forEach((el) => el.classList.toggle("active", el.dataset.theme === t));
+}
+by("gear").onclick = () => by("settings").showModal();
+by("shell").onchange = (e) => send("shell", { on: e.target.checked });
+document.querySelectorAll("[data-theme]").forEach(
+  (el) =>
+    (el.onclick = () => {
+      theme(el.dataset.theme);
+      send("theme", { theme: el.dataset.theme });
+    }),
+);
+document.querySelectorAll("[data-mode]").forEach(
+  (el) =>
+    (el.onclick = () => {
+      mode = el.dataset.mode;
+      render();
+    }),
+);
+by("algorithm").onchange = render;
+function render() {
+  const test = mode === "test",
+    move = mode === "move",
+    n = sources.length;
+  document.querySelectorAll("[data-mode]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.mode === mode);
+    el.setAttribute("aria-pressed", el.dataset.mode === mode);
+  });
+  by("target").hidden = by("collision").hidden = test;
+  by("match").hidden = !test;
+  const a = by("algorithm");
+  if (a.value === "Off" && mode !== "copy") a.value = "BLAKE3";
+  if (a.lastChild) a.lastChild.disabled = mode !== "copy";
+  by("list").hidden = !n;
+  text(
+    "srcTitle",
+    n ? (n === 1 ? leaf(sources[0]) : n + " items selected") : "Drop files or folders here",
+  );
+  by("srcDesc").title = text("srcDesc", n ? sources[0] : "Or paste from Explorer with Ctrl + V");
+  by("dest").title = text("dest", destination || "Choose a folder");
+  text(
+    "hint",
+    move
+      ? "Verified move keeps a recovery copy beside each original."
+      : test
+        ? "Calculate checksums without writing any files."
+        : a.value === "Off"
+          ? "Read-back is off. Copies will be unverified."
+          : "Read back each copy and compare its checksum.",
+  );
+  text("go", "Start " + mode);
+  icon(by("go"), "right");
+}
+function add(paths) {
+  if (running || finished) return toast("Finish the current transfer first.");
+  sources = [...new Set(sources.concat(paths))];
+  render();
+}
+document.onkeydown = (e) => {
+  if (
+    e.ctrlKey &&
+    e.key.toLowerCase() === "v" &&
+    !e.target.closest("input,select,dialog") &&
+    !running &&
+    !finished
+  ) {
+    e.preventDefault();
+    send("clipboard");
+  }
+};
+function details(files) {
+  const root = by("items");
+  root.replaceChildren();
+  const data = files ? sources : report;
+  const rowCount = files ? data.length : stats?.size || 0;
+  text("detailTitle", (files ? "Selection" : "File report") + " · " + rowCount);
+  by("clear").hidden = !files;
+  by("save").hidden = files || running;
+  by("more").hidden = rowCount <= limit;
+  by("more").onclick = () => {
+    limit += 100;
+    if (!files && report.length < Math.min(limit, rowCount)) poll();
+    else details(files);
+  };
+  for (const [i, r] of data.slice(0, limit).entries()) {
+    const row = document.createElement("div");
+    row.className = "item";
+    function put(tag, s, cls = "") {
+      const el = document.createElement(tag);
+      el.textContent = s;
+      el.className = cls;
+      row.append(el);
+      return el;
+    }
+    if (files) {
+      put("button", "Remove").onclick = () => {
+        sources.splice(i, 1);
+        render();
+        details(true);
+      };
+      put("b", leaf(r));
+      put("div", r, "sub");
+    } else {
+      put("b", r.status + " · " + leaf(r.source), r.status === "Failed" ? "bad" : "");
+      put("div", clean(r.source) + (r.target ? " → " + clean(r.target) : ""), "sub");
+      if (r.hash) put("code", r.hash);
+      if (r.detail) put("div", r.detail, "sub");
+    }
+    root.append(row);
+  }
+  if (!by("details").open) by("details").showModal();
+}
+by("list").onclick = () => {
+  limit = 100;
+  details(true);
+};
+by("clear").onclick = () => {
+  sources = [];
+  render();
+  by("details").close();
+};
+by("report").onclick = () => {
+  limit = 100;
+  details(false);
+};
+by("save").onclick = () => send("save", { algorithm: by("algorithm").value });
+function confirmAction(q, why, fn) {
+  text("question", q);
+  text("explain", why);
+  by("confirm").showModal();
+  by("approve").onclick = () => {
+    by("confirm").close();
+    fn();
+  };
+}
+function startJob() {
+  if (!sources.length) return toast("Add files or folders first.");
+  if (mode !== "test" && !destination) return pick("destination");
+  const workers = Number(by("workers").value);
+  if (!Number.isSafeInteger(workers) || workers < 0)
+    return toast("Enter a whole number of workers in Settings.");
+  const job = {
+    sources,
+    destination,
+    workers,
+    mode,
+    algorithm: by("algorithm").value,
+    conflict: by("conflict").value,
+    expected: mode === "test" ? by("expected").value.trim() : "",
+  };
+  const begin = () => {
+    running = true;
+    finished = paused = false;
+    report = [];
+    err = null;
+    history = [];
+    previous = rate = ticks = 0;
+    limit = 100;
+    start = last = performance.now();
+    by("home").hidden = by("again").hidden = true;
+    by("progress").hidden = by("pause").hidden = by("cancel").hidden = false;
+    by("pause").disabled = by("cancel").disabled = false;
+    text("pause", "Pause");
+    icon(by("pause"), "pause");
+    text("headline", "Scanning files");
+    text("summary", "");
+    by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
+    by("line").setAttribute("d", "");
+    by("area").setAttribute("d", "");
+    send("start", { job });
+    poll();
+    timer = setInterval(poll, 180);
+  };
+  if (mode === "move" || (mode === "copy" && job.conflict === "newer"))
+    confirmAction(
+      mode === "move" ? "Move with recovery?" : "Replace older files?",
+      (mode === "move"
+        ? "Each verified source is renamed beside its original location. This keeps a recovery copy and uses space on the source drive. Folders remain.\n\n"
+        : "") +
+        (job.conflict === "newer"
+          ? "Existing older versions will be kept beside the new files.\n\n"
+          : "") +
+        "Destination\n" +
+        destination,
+      begin,
+    );
+  else begin();
+}
+by("go").onclick = startJob;
+function poll() {
+  send("stats", { offset: report.length, rows: report.length < Math.max(500, limit) });
+}
+by("pause").onclick = () => {
+  paused = !paused;
+  send("pause", { on: paused });
+  if (paused) pausedAt = performance.now();
+  else {
+    start += performance.now() - pausedAt;
+    last = performance.now();
+  }
+  text("pause", paused ? "Resume" : "Pause");
+  icon(by("pause"), paused ? "play" : "pause");
+};
+by("cancel").onclick = () =>
+  confirmAction(
+    "Stop transfer?",
+    "Completed files stay in place. Unfinished copies keep a separate partial name.",
+    () => {
+      send("cancel");
+      by("cancel").disabled = true;
+      by("pause").disabled = true;
+      text("headline", "Stopping…");
+    },
+  );
+by("again").onclick = () => {
+  finished = false;
+  by("home").hidden = false;
+  by("progress").hidden = true;
+  sources = [];
+  by("expected").value = "";
+  mode = "copy";
+  by("conflict").value = "skip";
+  text("headline", "New transfer");
+  render();
+};
+const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+function size(n) {
+  let i = 0;
+  while (n >= 1024 && i < 5) {
+    i++;
+    n /= 1024;
+  }
+  return n.toFixed(i && n < 100 ? 1 : 0) + " " + units[i];
+}
+function duration(seconds) {
+  return seconds < 60
+    ? Math.ceil(seconds) + "s"
+    : Math.floor(seconds / 60) + "m " + Math.ceil(seconds % 60) + "s";
+}
+function update(s) {
+  stats = s;
+  if (s.offset === report.length) report.push(...s.rows);
+  const now = performance.now(),
+    dt = (now - last) / 1000,
+    done = s.bytes + s.checked,
+    verify = mode !== "test" && by("algorithm").value !== "Off",
+    total = s.total * (verify ? 2 : 1);
+  const elapsed = (now - start) / 1000;
+  if (!paused && dt > 0.12) {
+    const instant = (done - previous) / dt;
+    previous = done;
+    last = now;
+    rate = rate ? rate * 0.62 + instant * 0.38 : instant;
+    history.push(instant);
+    if (history.length > 90) history.shift();
+    const peak = Math.max(1, ...history);
+    const points = history.map((v, i) => [
+      (700 * i) / Math.max(12, history.length - 1),
+      84 - (80 * v) / peak,
+    ]);
+    if (points.length > 1) {
+      const path = "M" + points.join(" L");
+      by("line").setAttribute("d", path);
+      by("area").setAttribute("d", path + " V85 H0 Z");
+    }
+  }
+  const ok = finished && !err && !s.failed,
+    percent = ok ? 100 : total ? Math.min(99.9, (done * 100) / total) : 0;
+  text("percent", percent.toFixed(1) + "%");
+  by("bar").style.width = percent + "%";
+  text(
+    "speed",
+    finished ? size(s.bytes / Math.max(0.001, elapsed)) + "/s" : paused ? "Paused" : size(rate) + "/s",
+  );
+  text("amount", size(s.bytes) + " / " + size(s.total));
+  text("verified", verify ? size(s.checked) : "—");
+  text("count", s.success + s.failed + s.skipped + " / " + s.count);
+  text(
+    "eta",
+    finished
+      ? "in " + elapsed.toFixed(2) + " s"
+      : rate > 0 && !paused
+        ? duration(Math.max(0, total - done) / rate) + " left"
+        : "",
+  );
+  const title = finished
+    ? err === "Stopped"
+      ? "Transfer stopped"
+      : err || s.failed
+        ? "Needs attention"
+        : s.skipped
+          ? "Finished with skips"
+          : mode === "test"
+            ? "Test complete"
+            : "Transfer complete"
+    : paused
+      ? "Paused"
+      : s.phase[1] || "Scanning";
+  text("headline", title);
+  text(
+    "phase",
+    finished
+      ? err || [s.success + " successful", s.skipped + " skipped", s.failed + " failed"].join("   ·   ")
+      : s.phase[1] || "Preparing",
+  );
+  by("phase").classList.toggle("bad", !!err || !!s.failed);
+  by("phase").title = by("phase").textContent;
+  by("path").title = text(
+    "path",
+    finished && s.failed
+      ? report.find((r) => r.status === "Failed")?.detail || "See file report"
+      : clean(s.phase[0]),
+  );
+  text("summary", by("algorithm").value + "  ·  " + s.workers + " workers");
+  if (finished && report.length < s.size && report.length < Math.max(500, limit) && s.rows.length)
+    poll();
+  if (by("details").open && s.rows.length) details(false);
+}
+function dismiss(what) {
+  by("chooser").close();
+  send(what);
+  pending = null;
+}
+by("windows").onclick = () => dismiss("explorer");
+by("dismiss").onclick = () => dismiss("dismiss");
+by("chooser").oncancel = () => dismiss("dismiss");
+function choose(policy) {
+  const p = pending;
+  dismiss("dismiss");
+  if (finished) by("again").click();
+  sources = p.paste;
+  destination = p.dest;
+  mode = p.cut ? "move" : "copy";
+  by("conflict").value = policy;
+  by("algorithm").value = "BLAKE3";
+  render();
+  startJob();
+}
+by("choose").onclick = () => choose("skip");
+by("older").onclick = () => choose("newer");
+window.receive = (v) => {
+  if (v.init) {
+    for (const name of [...v.init, "Off"]) by("algorithm").add(new Option(name, name));
+    theme(v.theme);
+    text(
+      "cpu",
+      "0 uses up to " +
+        v.cores +
+        " logical processors. Set a worker count for parallel files. Each worker uses memory.",
+    );
+    add(v.args);
+  } else if (v.paste) {
+    pending = v;
+    text(
+      "route",
+      v.paste[0] + (v.paste.length > 1 ? " + " + (v.paste.length - 1) + " more" : "") + "\n→ " + v.dest,
+    );
+    text("choose", "Hikyaku · " + (v.cut ? "Move with recovery" : "Copy and verify"));
+    icon(by("choose"), "shield");
+    by("chooser").showModal();
+  } else if (v.add) add(v.add);
+  else if (v.dest) {
+    destination = v.dest;
+    render();
+  } else if (v.warn) toast(v.warn);
+  else if (v.done) {
+    clearInterval(timer);
+    running = false;
+    finished = true;
+    err = v.error;
+    by("again").hidden = false;
+    by("pause").hidden = by("cancel").hidden = true;
+    poll();
+  } else if (v.stats) update(v.stats);
+};
+send("ready");

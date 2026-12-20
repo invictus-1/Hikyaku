@@ -1,0 +1,176 @@
+#![cfg_attr(not(feature = "console"), windows_subsystem = "windows")]
+mod shell;
+use hikyaku::{hash::NAMES, transfer::*};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread,
+};
+use tao::platform::windows::IconExtWindows;
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::windows::WindowBuilderExtWindows,
+    window::WindowBuilder,
+};
+use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+use wry::{DragDropEvent, WebViewBuilder};
+
+enum Msg {
+    Cmd(Value),
+    Js(Value),
+    Finish(Option<String>),
+    Paste(shell::Paste),
+}
+fn show(web: &wry::WebView, v: Value) {
+    let _ = web.evaluate_script(&format!("window.receive({v})"));
+}
+fn main() {
+    let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_title("Hikyaku · 飛脚")
+        .with_visible(true)
+        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+        .with_inner_size(LogicalSize::new(774, 584))
+        .with_min_inner_size(LogicalSize::new(650, 530))
+        .with_decorations(false)
+        .with_undecorated_shadow(true)
+        .build(&event_loop)
+        .unwrap();
+    let proxy = event_loop.create_proxy();
+    let ipc = proxy.clone();
+    let dd = proxy.clone();
+    let html = include_str!("../ui/index.html")
+        .replace("@CSS@", include_str!("../ui/app.css"))
+        .replace("@SCENE@", include_str!("../assets/scene.svg"))
+        .replace("@SCRIPT@", include_str!("../ui/app.js"));
+    let profile =
+        std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Hikyaku/WebView2"));
+    let mut context = wry::WebContext::new(profile);
+    let web = WebViewBuilder::new_with_web_context(&mut context)
+        .with_html(html)
+        .with_background_color((16, 20, 28, 255))
+        .with_navigation_handler({
+            let initial = std::cell::Cell::new(true);
+            move |url| {
+                (url.starts_with("data:text/html;charset=utf-8;base64,") || url == "about:blank")
+                    && initial.replace(false)
+            }
+        })
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_drag_drop_handler(move |ev| {
+            if let DragDropEvent::Drop { paths, .. } = ev {
+                let _ = dd.send_event(Msg::Js(json!({"add":paths})));
+            }
+            true
+        })
+        .with_ipc_handler(move |req| {
+            if let Ok(v) = serde_json::from_str(req.body()) {
+                let _ = ipc.send_event(Msg::Cmd(v));
+            }
+        })
+        .build(&window)
+        .expect("WebView2 is required");
+    let enabled = Arc::new(AtomicBool::new(false));
+    let busy = Arc::new(AtomicBool::new(false));
+    let mut listening = false;
+    let mut pending = None;
+    let mut running = false;
+    let mut ctl = Arc::new(Control::default());
+    let settings = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey("Software\\Hikyaku")
+        .ok()
+        .map(|r| r.0);
+    let args = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .collect::<Vec<_>>();
+    let warn = |web: &wry::WebView, s: &str| show(web, json!({"warn":s}));
+    event_loop.run(move |event,_,flow|{
+ *flow=ControlFlow::Wait;
+ let proxy=proxy.clone();
+ match event{
+ Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
+ Event::UserEvent(Msg::Js(v))=>show(&web,v),
+ Event::UserEvent(Msg::Paste(p))=>{
+ if running||pending.is_some(){warn(&web,"Another transfer is active. Paste again when ready.");return}
+ window.set_minimized(false);window.set_visible(true);window.set_focus();
+ show(&web,json!({"paste":p.files,"dest":p.target,"cut":p.cut}));pending=Some(p);
+ }
+ Event::UserEvent(Msg::Finish(err))=>{
+ running=false;busy.store(false,Relaxed);
+ show(&web,json!({"done":true,"error":err}));
+ }
+ Event::UserEvent(Msg::Cmd(v))=>{
+ match v["cmd"].as_str().unwrap_or(""){
+ "ready"=>{
+ eprintln!("Hikyaku ready");
+ let theme=settings.as_ref().and_then(|k|k.get_value::<String,_>("Theme").ok()).unwrap_or_default();
+ show(&web,json!({"init":NAMES,"theme":theme,"args":args,"cores":thread::available_parallelism().map_or(1,usize::from)}));
+ window.set_visible(true);
+ }
+ "theme"=>if let (Some(key),Some(t))=(&settings,v["theme"].as_str()){let _=key.set_value("Theme",&t);},
+ "drag"=>{let _=window.drag_window();}
+ "min"=>window.set_minimized(true),
+ "max"=>window.set_maximized(!window.is_maximized()),
+ "close"=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
+ "shell"=>{
+ enabled.store(v["on"]==true,Relaxed);
+ if !listening{listening=true;shell::listen(enabled.clone(),busy.clone(),move|p|{let _=proxy.send_event(match p{Ok(p)=>Msg::Paste(p),Err(e)=>Msg::Js(json!({"warn":e}))});});}
+ }
+ "dismiss"|"explorer" if !running=>{
+ if let Some(p)=pending.take()&&v["cmd"]=="explorer"&&!shell::fallback(&p){warn(&web,"Clipboard or folder changed. Paste again in Explorer.")}
+ busy.store(false,Relaxed);
+ }
+ "clipboard"=>if let Some(p)=shell::clipboard(){show(&web,json!({"add":p.files}))}else{warn(&web,"Copy files in Explorer first.")},
+ "pick"=>{
+ thread::spawn(move||{
+ let dialog=rfd::FileDialog::new();
+ let msg=match v["kind"].as_str(){
+ Some("destination")=>dialog.pick_folder().map(|p|json!({"dest":p})),
+ Some("folder")=>dialog.pick_folders().map(|p|json!({"add":p})),
+ _=>dialog.pick_files().map(|p|json!({"add":p}))
+ };
+ if let Some(m)=msg{let _=proxy.send_event(Msg::Js(m));}
+ });
+ }
+ "start" if !running=>{
+ let Ok(job)=serde_json::from_value::<Job>(v["job"].clone())else{show(&web,json!({"done":true,"error":"Invalid transfer settings"}));return};
+ pending=None;busy.store(true,Relaxed);running=true;
+ ctl=Arc::new(Control::default());let c=ctl.clone();
+ thread::spawn(move||{
+ let result=std::panic::catch_unwind(||run(&job,&c)).map_err(|_|"Worker interrupted. Check the log.".to_string()).and_then(|v|v.map_err(|e|e.to_string()));
+ let _=proxy.send_event(Msg::Finish(result.err()));
+ });
+ }
+ "pause"=>ctl.pause.store(v["on"]==true,Relaxed),
+ "cancel"=>ctl.cancel.store(true,Relaxed),
+ "stats"=>{
+ let c=&ctl;let phase=c.current.lock().unwrap().clone();
+ let start=v["offset"].as_u64().unwrap_or(0) as usize;
+ let log=c.log.lock().unwrap();
+ let rows=if v["rows"]==true{log.get(start..log.len().min(start.saturating_add(100))).unwrap_or_default()}else{&[]};
+ show(&web,json!({"stats":{"phase":phase,"total":c.total.load(Relaxed),"count":c.count.load(Relaxed),"bytes":c.bytes.load(Relaxed),"checked":c.checked.load(Relaxed),"workers":c.workers.load(Relaxed),"success":c.complete.load(Relaxed),"failed":c.failed.load(Relaxed),"skipped":c.skipped.load(Relaxed),"rows":rows,"offset":start,"size":log.len()}}))
+ }
+ "save" if !running=>{
+ let c=ctl.clone();thread::spawn(move||{
+ if let Some(path)=rfd::FileDialog::new().set_file_name("Hikyaku-report.json").save_file(){
+ let r=File::create_new(path).and_then(|mut f|{serde_json::to_writer_pretty(&mut f,&json!({"algorithm":v["algorithm"],"files":*c.log.lock().unwrap()}))?;f.sync_all()});
+ let _=proxy.send_event(Msg::Js(json!({"warn":match r{Ok(_)=>"Report saved".to_owned(),Err(e)=>e.to_string()}})));
+ }
+ });
+ }
+ _=>()
+ }
+ }
+ _=>()
+ }
+ });
+}

@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Hikyaku</title><style>@CSS@</style></head><body>
+<header><div class="scene">@SCENE@</div>
+<div class="bar"><div class="brand">飛脚 <span>Hikyaku</span></div><div class="spacer"></div>
+<button title="Settings" data-icon="gear" id="gear"></button><button title="Minimize" data-icon="min" onclick="send('min')"></button><button title="Maximize" data-icon="max" onclick="send('max')"></button><button title="Close" data-icon="x" class="close" onclick="send('close')"></button></div>
+<h1 id="headline">New transfer</h1>
+</header>
+<main id="home">
+<div class="tabs"><button data-icon="copy" data-mode="copy">Copy</button><button data-icon="move" data-mode="move">Move</button><button data-icon="shield" data-mode="test">Test</button></div>
+<div class="panel paths">
+<div class="row"><i data-icon="files"></i><div class="flex"><b id="srcTitle">Drop files or folders here</b><div class="sub" id="srcDesc">Or paste from Explorer with Ctrl + V</div></div>
+<button id="list" hidden data-icon="list">Review</button><button data-icon="plus" onclick="pick('files')">Files</button><button data-icon="folder" onclick="pick('folder')">Folder</button></div>
+<div class="row" id="target"><i data-icon="folder"></i><div class="flex"><b>Destination</b><div class="sub" id="dest">Choose a folder</div></div><button onclick="pick('destination')">Browse</button></div>
+<div class="row" id="match" hidden><i data-icon="shield"></i><div class="flex"><b>Expected checksum</b><input id="expected" placeholder="Optional · Paste a hash to check one file"></div></div>
+</div>
+<div class="fields"><label>Verification<select id="algorithm"></select></label><label id="collision">If a file exists<select id="conflict"><option value="skip">Skip existing</option><option value="both">Keep both</option><option value="newer">Replace older · keep backup</option></select></label></div>
+<footer><div class="flex sub" id="hint"></div><button id="go" class="primary" data-icon="right">Start copy</button></footer>
+</main>
+<main id="progress" hidden>
+<div class="meter"><strong id="percent">0%</strong><span id="eta"></span><div class="spacer"></div><button id="pause" data-icon="pause">Pause</button><button id="cancel" data-icon="stop">Stop</button></div>
+<div class="track"><div id="bar"></div></div>
+<div class="chart"><svg viewBox="0 0 700 85" preserveAspectRatio="none"><defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".34"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="area" fill="url(#fill)"/><path id="line" stroke="currentColor" stroke-width="2" fill="none"/></svg></div>
+<div class="metrics"><div>Speed<b id="speed"></b></div><div id="copied">Copied<b id="amount"></b></div><div>Read back<b id="verified"></b></div><div>Files<b id="count"></b></div></div>
+<div class="row file"><i data-icon="files"></i><div class="flex"><b id="phase"></b><div class="sub" id="path"></div></div></div>
+<footer><button id="report" data-icon="list">File report</button><span id="summary" class="sub"></span><div class="spacer"></div><button class="primary" id="again" hidden>New transfer</button></footer>
+</main>
+<dialog id="settings"><h2>Settings</h2><h3>Appearance</h3>
+<div id="themes"><button data-theme="pine">Pine</button><button data-theme="dusk">Dusk</button><button data-theme="snow">Snow</button></div>
+<h3>File workers</h3><input type="number" min="0" step="1" id="workers" value="0"><p id="cpu"></p>
+<label class="check"><input type="checkbox" id="shell"> Show a chooser for Explorer Ctrl + V</label>
+<p>Only while Hikyaku is open, including minimized. Applies to files in supported folders and on the desktop. Resets on exit.</p>
+<div class="end"><span class="sub">飛脚 0.1.0 &nbsp; · &nbsp; Preview</span><button class="primary" onclick="by('settings').close()">Done</button></div></dialog>
+<dialog id="details"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
+<dialog id="chooser"><h2>Paste files</h2><p id="route"></p><button data-icon="folder" id="windows">Use Explorer</button><button data-icon="shield" id="choose">Use Hikyaku</button><button data-icon="copy" id="older">Hikyaku · Replace older and keep backup</button><div class="end"><button id="dismiss">Cancel</button></div></dialog>
+<dialog id="confirm"><h2 id="question"></h2><p id="explain"></p><div class="end"><button onclick="by('confirm').close()">Go back</button><button id="approve" class="primary">Continue</button></div></dialog>
+<div role="alert" id="toast" hidden></div><script>@SCRIPT@</script></body></html>

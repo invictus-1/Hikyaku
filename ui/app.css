@@ -1,0 +1,511 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+:root {
+  color-scheme: dark;
+  --bg: #101720;
+  --panel: #171f2a;
+  --btn: #202b38;
+  --border: #2c3947;
+  --ink: #eff6fa;
+  --muted: #a4b3c3;
+  --accent: #75e0c2;
+  --on: #0a302e;
+  --error: #ffa783;
+  --tint: #203c3c;
+}
+body.dusk {
+  --bg: #171521;
+  --panel: #211e2d;
+  --btn: #302a41;
+  --border: #413751;
+  --accent: #c7acff;
+  --on: #291547;
+  --muted: #c1b7cf;
+  --tint: #392e50;
+}
+body.snow {
+  color-scheme: light;
+  --bg: #f4f7fa;
+  --panel: white;
+  --btn: #fff;
+  --border: #d1dae2;
+  --ink: #132639;
+  --muted: #506477;
+  --accent: #116e66;
+  --on: white;
+  --error: #92370a;
+  --tint: #d3ede9;
+}
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    14px "Segoe UI Variable Text",
+    "Segoe UI",
+    sans-serif;
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  overflow: hidden;
+}
+header {
+  height: clamp(108px, 22vh, 156px);
+  position: relative;
+  flex: none;
+  color: #f6f9fc;
+  overflow: hidden;
+}
+.scene,
+.scene svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.dusk .scene {
+  filter: hue-rotate(60deg);
+}
+.snow .scene {
+  filter: saturate(0.72) brightness(1.19);
+}
+.bar,
+.row,
+.meter,
+footer,
+.tabs,
+.fields,
+.metrics,
+.end,
+.check,
+#themes {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bar {
+  position: relative;
+  height: 44px;
+  gap: 0;
+  padding-left: 27px;
+  background: linear-gradient(#1017207f, transparent);
+}
+.brand {
+  font:
+    21px "Yu Mincho",
+    serif;
+  color: #94efdb;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.brand span {
+  font: 600 14px "Segoe UI";
+  color: #ecf1f8;
+}
+button,
+select,
+input {
+  border-radius: 8px;
+  background: var(--btn);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  font: inherit;
+  padding: 0 14px;
+  height: 36px;
+}
+button {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.12s,
+    filter 0.12s;
+}
+button:hover {
+  filter: brightness(1.17);
+  border-color: var(--muted);
+}
+button:active {
+  transform: translateY(1px);
+}
+button:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.bar button {
+  height: 40px;
+  width: 44px;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  color: white;
+  padding: 0;
+}
+.bar button:hover {
+  background: #ffffff26;
+}
+.bar .close:hover {
+  background: #c44352;
+}
+.icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+h1 {
+  position: absolute;
+  left: 27px;
+  bottom: 20px;
+  margin: 0;
+  font:
+    600 31px "Segoe UI Variable Display",
+    "Segoe UI";
+  letter-spacing: -0.7px;
+}
+main {
+  flex: 1;
+  min-height: 0;
+  padding: 0 27px 21px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 13px;
+  overflow: auto;
+}
+.flex {
+  flex: 1;
+  min-width: 0;
+}
+.spacer {
+  flex: 1;
+}
+.tabs {
+  margin: 0 -27px;
+  padding: 0 27px;
+  gap: 22px;
+  border-bottom: 1px solid var(--border);
+  height: 49px;
+  flex: none;
+}
+.tabs button {
+  height: 100%;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0 6px;
+}
+.tabs button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.panel {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  padding: 0 17px;
+}
+.row {
+  min-height: clamp(70px, 14vh, 96px);
+}
+.row + .row {
+  border-top: 1px solid var(--border);
+}
+i {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  border-radius: 11px;
+  background: var(--tint);
+  width: 40px;
+  height: 40px;
+  flex: none;
+  margin-right: 4px;
+}
+i .icon {
+  width: 21px;
+  height: 21px;
+}
+b {
+  font-weight: 600;
+}
+.sub,
+p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.48;
+}
+.row .sub,
+.row b,
+#eta,
+.item b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row .sub {
+  margin-top: 4px;
+}
+.fields {
+  gap: 18px;
+}
+.fields label {
+  flex: 1;
+  font-weight: 550;
+  font-size: 13px;
+}
+.fields select {
+  width: 100%;
+  display: block;
+  margin-top: 7px;
+  font-size: 14px;
+  height: 40px;
+  font-weight: 400;
+  background: var(--panel);
+  cursor: pointer;
+}
+#expected {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+footer {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  margin-top: 5px;
+  flex: none;
+}
+.primary {
+  background: var(--accent);
+  color: var(--on);
+  height: 40px;
+  border: none;
+  padding: 0 22px;
+  font-weight: 650;
+}
+#go {
+  flex-direction: row-reverse;
+  min-width: 145px;
+}
+.primary:hover {
+  filter: brightness(1.07);
+}
+dialog {
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  width: min(465px, 90vw);
+  max-height: 92vh;
+  border-radius: 17px;
+  padding: 24px;
+  box-shadow: 0 14px 70px #0006;
+}
+dialog::backdrop {
+  background: #040911a8;
+}
+h2 {
+  margin: 0 0 18px;
+  font-size: 21px;
+  font-weight: 600;
+}
+h3 {
+  font-size: 14px;
+  margin: 17px 0 8px;
+}
+.end {
+  justify-content: flex-end;
+  margin-top: 19px;
+}
+.end .sub {
+  margin-right: auto;
+}
+#themes button {
+  flex: 1;
+}
+#themes .active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.check {
+  font-weight: 600;
+}
+.check input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+#workers {
+  width: 100%;
+}
+#chooser > button {
+  display: flex;
+  width: 100%;
+  margin: 9px 0;
+  justify-content: flex-start;
+  height: 47px;
+}
+#chooser #choose {
+  background: var(--tint);
+  color: var(--accent);
+}
+#route,
+#explain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#details {
+  width: min(690px, 94vw);
+}
+#items {
+  max-height: 55vh;
+  overflow: auto;
+  user-select: text;
+}
+.item {
+  border-top: 1px solid var(--border);
+  padding: 11px 0;
+  overflow-wrap: anywhere;
+}
+.item button {
+  float: right;
+  margin-left: 9px;
+}
+.item .sub {
+  margin-top: 5px;
+}
+code {
+  font: 12px Consolas;
+  color: var(--accent);
+}
+#toast {
+  position: fixed;
+  max-width: 88%;
+  bottom: 21px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: var(--bg);
+  padding: 12px 17px;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px #0004;
+}
+#progress {
+  padding-top: 16px;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.meter strong {
+  font-size: 32px;
+  font-weight: 550;
+  letter-spacing: -1px;
+}
+#eta {
+  color: var(--muted);
+}
+.track {
+  height: 8px;
+  border-radius: 5px;
+  background: var(--border);
+  overflow: hidden;
+  flex: none;
+}
+#bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+  border-radius: inherit;
+}
+.chart {
+  min-height: 47px;
+  flex: 1;
+  max-height: 180px;
+  position: relative;
+  background: repeating-linear-gradient(0deg, var(--border) 0 1px, transparent 1px 32%);
+  color: var(--accent);
+}
+.chart svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+.metrics {
+  margin: 8px 0;
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 12px 15px;
+}
+.metrics div {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+}
+.metrics b {
+  display: block;
+  color: var(--ink);
+  font-size: 15px;
+  margin-top: 4px;
+}
+.file {
+  min-height: 46px;
+}
+.bad {
+  color: var(--error);
+}
+#summary {
+  font-size: 12px;
+}
+@media (max-height: 555px) {
+  main {
+    gap: 9px;
+  }
+  .tabs {
+    height: 43px;
+  }
+  .row {
+    min-height: 66px;
+  }
+  .file {
+    min-height: 42px;
+  }
+  footer {
+    padding-top: 9px;
+    margin-top: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+.bar button {
+  background: #0b152330;
+  text-shadow: 0 1px 2px #101720;
+}
+.bar .icon {
+  filter: drop-shadow(0 1px 2px #000b);
+}
+#gear {
+  border-radius: 0 0 0 9px;
+}
+.dusk .scene {
+  filter: hue-rotate(36deg) saturate(0.72);
+}
