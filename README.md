@@ -8,6 +8,8 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 
 **Distribution on hold.** Only limited tests with disposable data have resumed. Endpoint protection quarantined a recovery file during local conflict tests. The corresponding new destination was also missing after the run. The cause has not been established. Do not run this preview on personal files or restore quarantined items on the strength of these benchmark results. There is no signed release.
 
+See the [local preview and rollback guide](docs/preview.md) for package verification and the [release checks](docs/notes.md#20-december-2026--portable-preview) for test coverage. There is no public preview ZIP.
+
 ## Using Hikyaku
 
 1. Choose **Copy**, **Move** or **Test**. Drop files into the window, paste a file selection with Ctrl + V, or use the pickers.

@@ -2,6 +2,18 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · Portable preview
+
+**Scope** · Source and documentation only on GitHub. Keep the unsigned Windows x64 archive local. The [preview guide](preview.md) describes checksum checks, separate extraction and rollback. Run `python -B tools/preview.py --previous <old-exe>` from a clean commit with the locked dependencies cached. It creates a new ZIP and a separate SHA-256 file under dist. The test extracts into a fresh folder, validates all eight entries against the inputs and runs the new executable's offline self-check twice. It compares the earlier executable byte for byte without launching it. A live profile upgrade or downgrade still needs isolation.
+
+**Recovery** · Two wire-format tests use the first 0.2 record layout without a destination identity. An unfinished plain plan resumed, retained its original journal prefix and passed Recheck. An interrupted publication without a digest was blocked. A closed record without proof was excluded from verified history.
+
+**Window** · Automated keyboard tests ran with simulated IPC in offline Chromium 131 at 650 × 530 and 774 × 584 logical pixels. All three themes passed at 100%, 150% and 200% device scale. An additional forced-colors run passed. The checks cover nested settings, Escape, tab order, progress semantics, pause, stop confirmation and focus after completion. Run `python -B tests/accessibility.py` with Playwright and its Chromium headless shell. Installed Edge failed to launch in this environment. Native screen reader output, actual monitor transitions and Windows WebView2 scaling still require live checks.
+
+**Dependencies** · The local RustSec snapshot checked 319 locked packages against 1,663 advisories for Windows x64 without a vulnerability report. The offline scan excluded yanked-package checks. The local package includes notices for 133 target-graph Cargo dependencies and HashLib4CPP. Three packages use [upstream license text](../vendor/README.md#webview2-rs). No project license or signing identity was assumed. Review native redistribution terms before shipping.
+
+**Storage** · [New device measurements](benchmark.md#small-device-trial) cover NVMe only. The USB trial could open its new directory but Windows denied final path resolution. No path check was relaxed. A separate audit of the NVMe fixture and stopped copies passed. Post-restart checks remain outstanding.
+
 ## 20 December 2026 · Explorer tab routing
 
 **Finding** · A live paste in the second Explorer tab proposed a file in the first tab as the destination. Conflict review caught the self-copy and the trial was canceled. The resolver now captures the focused file pane, matches the exact Shell view and revalidates its position and folder at each handoff. See the [two-tab reproduction](explorer.md#two-tab-copy-trial).

@@ -39,6 +39,20 @@ fn fixture() -> (PathBuf, Job) {
 }
 
 #[test]
+fn unresolved_destination_never_starts_a_transfer() {
+    let (jobs, mut job) = fixture();
+    job.destination.push("unavailable");
+    let c = Control::default();
+    let err = run_saved(&job, &c, &jobs).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert!(err.to_string().contains("No transfer started"));
+    assert!(!jobs.try_exists().unwrap());
+    assert!(!job.destination.try_exists().unwrap());
+    assert_eq!(c.bytes.load(Relaxed), 0);
+    assert_eq!(fs::read(&job.sources[0]).unwrap(), b"first");
+}
+
+#[test]
 fn copy_recheck_is_read_only_and_detects_stream_changes() {
     let (jobs, job) = fixture();
     fs::File::create_new(job.sources[0].with_file_name("sample.txt:marker"))

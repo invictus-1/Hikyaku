@@ -44,15 +44,15 @@
 - [x] Test scheduling BLAKE3 on existing file workers. Retain the change for lower CPU time and peak working set on the mixed workload.
 - [x] Instrument setup, copying, flushing and verification separately. See [phase timings](docs/benchmark.md#verified-copy-phases).
 - [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations.
-- [ ] Measure responsiveness while pausing and canceling large jobs. [Initial NVMe checks](docs/notes.md#20-december-2026--pause-and-stop) passed. Compare the worker policy on other device types.
+- [ ] Measure responsiveness while pausing and canceling large jobs. [NVMe worker and interruption trials](docs/benchmark.md#small-device-trial) passed. Removable media path validation returned Windows error 5 before copying. Compare worker policies on another device type once that check succeeds.
 
 **Exit criteria** · Publish medians, ranges, build identifiers and independent checksums. Label inconclusive results and slower cases. Compare equivalent verification settings.
 
 ## 4. Release readiness · In progress
 
-- [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI.
+- [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI. [Older records and automated keyboard tests](docs/notes.md#20-december-2026--portable-preview) passed. Native WebView2, screen reader and live upgrade checks remain.
 - [x] Add [checksum manifest import and export](README.md#portable-checksum-lists), [queue controls](README.md#copy-queue) and [clearer recovery instructions](docs/safety.md#after-an-interruption).
-- [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback.
+- [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback. [Local package checks and rollback](docs/preview.md) are documented. SDK terms, project licensing, a signing certificate and public release checks remain open.
 - [ ] Test the update reminder against a real stable release from an older build. Keep installation user-initiated.
 
 **Exit criteria** · All safety blockers are closed. Each supported feature has passing evidence in the [notes](docs/notes.md), with remaining limitations in the release notes.

@@ -200,7 +200,9 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
   by("confirm").close();
   by("queueOpen").click();
   by("queueRows").querySelector('[aria-label="Down · copy 1"]').click();
+  assert.equal(w.document.activeElement.getAttribute("aria-label"),"Down · copy 2");
   by("queueRows").querySelector('[aria-label="Remove · copy 3"]').click();
+  assert.equal(w.document.activeElement.getAttribute("aria-label"),"Remove · copy 2");
   assert.equal(by("queueRows").children.length,2);
   by("runQueue").click();
   assert.equal(starts().length,1);

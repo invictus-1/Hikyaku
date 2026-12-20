@@ -36,6 +36,29 @@ fn show(web: &wry::WebView, v: Value) {
     let _ = web.evaluate_script(&format!("window.receive({v})"));
 }
 fn main() {
+    // Portable package smoke test. Never start WebView, IPC, update checks or Explorer.
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--self-check")])
+    {
+        for (name, expected) in [
+            (
+                "BLAKE3",
+                "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+            ),
+            (
+                "SHA-256",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+        ] {
+            let mut hash = hikyaku::hash::hasher(name, false);
+            hash.update(b"abc");
+            if hash.finish() != expected {
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Hikyaku · 飛脚")

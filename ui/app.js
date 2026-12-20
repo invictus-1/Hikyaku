@@ -1,6 +1,10 @@
 "use strict";
 const by = (id) => document.getElementById(id),
-  text = (id, s) => (by(id).textContent = s);
+  text = (id, s) => {
+    const el = by(id);
+    if (el.textContent !== s || el.childElementCount) el.textContent = s;
+    return s;
+  };
 const send = (cmd, data = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...data }));
 const pick = (kind) => send("pick", { kind });
 const icons = {
@@ -83,7 +87,11 @@ function theme(t) {
   document.body.className = t;
   document
     .querySelectorAll("[data-theme]")
-    .forEach((el) => el.classList.toggle("active", el.dataset.theme === t));
+    .forEach((el) => {
+      const active = el.dataset.theme === t;
+      el.classList.toggle("active", active);
+      el.setAttribute("aria-pressed", active);
+    });
 }
 by("gear").onclick = () => by("settings").showModal();
 by("updatesOpen").onclick = () => by("updates").showModal();
@@ -183,7 +191,16 @@ function drawQueue() {
       b.textContent = label;
       b.setAttribute("aria-label",label + " · copy " + (i+1));
       b.disabled = disabled;
-      b.onclick = () => { fn(); drawQueue(); };
+      b.onclick = () => {
+        fn();
+        drawQueue();
+        const index = queued.indexOf(job);
+        const row = rows.children[index < 0 ? Math.min(i, queued.length - 1) : index];
+        const buttons = row ? [...row.querySelectorAll("button:enabled")] : [];
+        // Avoid moving keyboard focus onto Remove after the last possible reorder.
+        (buttons.find(el => el.textContent === label) ||
+          buttons.find(el => el.textContent !== "Remove") || by("queueClose")).focus();
+      };
       card.append(b);
     };
     action("Remove",false,()=>queued.splice(i,1));
@@ -399,6 +416,8 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
     text("pause", "Pause");
     icon(by("pause"), "pause");
     text("headline", "Scanning files");
+    text("announcement", "Transfer started");
+    by("pause").focus();
     text("summary", "");
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
@@ -522,7 +541,9 @@ by("again").onclick = () => {
   by("conflict").value = "ask";
   setList("");
   text("headline", "New transfer");
+  text("announcement", "");
   render();
+  by("files").focus();
 };
 const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 function size(n) {
@@ -602,6 +623,8 @@ function update(s) {
         ? "Paused"
         : s.phase[1] || "Scanning";
   text("headline", title);
+  // Keep changing per-file phases and throughput out of the live region.
+  text("announcement", finished || stopping || paused ? title : "Transfer started");
   text(
     "phase",
     finished
@@ -740,6 +763,8 @@ window.receive = (v) => {
       drawQueue();
     }
     by("again").hidden = false;
+    if ([document.body, by("pause"), by("cancel")].includes(document.activeElement)
+        && !document.querySelector("dialog[open]")) by("again").focus();
     by("pause").hidden = by("cancel").hidden = true;
     poll();
   } else if (v.stats && (v.generation == null || v.generation === generation)) update(v.stats);

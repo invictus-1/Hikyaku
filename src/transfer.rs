@@ -131,6 +131,11 @@ impl Control {
     pub fn set_paused(&self, paused: bool) {
         self.transition(if paused { PAUSED } else { RUNNING });
     }
+    /// Number of threads currently waiting at a pause checkpoint.
+    /// A pipelined copy can have more than one thread per file.
+    pub fn paused_threads(&self) -> usize {
+        *self.parked.lock().unwrap()
+    }
     pub fn is_stopped(&self) -> bool {
         self.state.load(Acquire) == STOPPED
     }
@@ -441,7 +446,15 @@ fn prepare(
         if job.destination.as_os_str().is_empty() {
             return Err(issue("Select a destination"));
         }
-        let d = job.destination.canonicalize()?;
+        let d = job.destination.canonicalize().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Cannot verify the destination folder {}. No transfer started. {error}",
+                    job.destination.display()
+                ),
+            )
+        })?;
         plan.locks.push(guard_dir(&d)?);
         d
     };

@@ -543,3 +543,17 @@ code {
 .dusk .scene {
   filter: hue-rotate(36deg) saturate(0.72);
 }
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (forced-colors: active) {
+  .scene { display: none; }
+  button, input, select, .track { border: 1px solid ButtonText; }
+  button[aria-pressed="true"] { text-decoration: underline; }
+  :focus-visible { outline: 2px solid Highlight !important; }
+  #bar { forced-color-adjust: none; background: Highlight; }
+}

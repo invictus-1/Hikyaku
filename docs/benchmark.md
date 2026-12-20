@@ -144,6 +144,26 @@ On 20 December 2026 the updated Hikyaku engine ran five trials per workload with
 
 The [15 timing records](automatic.jsonl) cover 7,205 outputs and 6.13 GiB. All passed SHA-256 comparison after copying and again after the run. A further read-only pass checked the source and each output tree against bytes regenerated from the fixture seed. This covers paths, sizes and primary streams. The checks ran during the same Windows session. Verification after a restart remains open.
 
+## Small device trial
+
+This separate warm-cache responsiveness test uses 32 files totaling 12.53125 MiB. Each of three rotations runs automatic scheduling, one, two and four workers in a shifted order. The Rust helper times planning through completion, including the job journal, flush and BLAKE3 read-back. Python checks names, byte counts and SHA-256 against deterministic input outside that interval. The helper SHA-256 was `619b1a16e649e4cba5e0a365b699839ca1f10b14a1eaeae68e36cef24d893a44`. See the [15 raw measurements](device-nvme.jsonl).
+
+| Same-volume NVMe | Median ms | Range ms |
+| --- | ---: | ---: |
+| Automatic (selected four) | 226.6 | 168.2–233.3 |
+| One worker | 271.4 | 261.2–311.0 |
+| Two workers | 204.3 | 149.7–220.8 |
+| Four workers | 171.0 | 169.1–191.9 |
+| Pause to worker parked | 0.63 | 0.62–0.75 |
+| Resume to next write counter change | 0.80 | 0.77–0.81 |
+| Stop to worker return | 5.61 | 4.37–5.65 |
+
+All 384 files passed independent verification. Each rotation also interrupted one 32 MiB single-worker copy. The counter remained stable for 120 ms during Pause. After Resume and Stop, each 4 MiB partial matched its source prefix and no final name existed. These are engine timings under concurrent desktop load. The automatic and explicit four-worker runs show how much timings can vary. Leave scheduling unchanged pending more evidence.
+
+The removable NTFS trial stopped at destination path validation with Windows error 5. No files were transferred to the device. There is no USB throughput result. This smaller workload does not replace the multi-engine comparison above.
+
+Build with `cargo build --release --locked --example device` and run `python -B tools/device_trial.py <existing-destination>`. Allow 512 MiB free. The harness retains sources and results in a new local trial folder and writes outputs below a matching new destination folder. Add `--audit <trial-name>` to recheck without writing. After a preflight error, `--retry-empty <trial-name>` requires an empty destination and matching generated inputs. It creates a separate log.
+
 ## Reproduce
 
 Run from the repository root on Windows with the Rust build prerequisites, Python 3.11+ and TeraCopy installed in Program Files. Close existing TeraCopy operations first. Allow at least 40 GiB of free space. The harness retains all files under a fresh local folder. It does not change your normal TeraCopy profile. Check the portable profile layout and history schema before using a different TeraCopy version.

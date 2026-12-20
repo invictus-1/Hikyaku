@@ -1,35 +1,35 @@
 <!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>Hikyaku</title><style>@CSS@</style></head><body>
-<header><div class="scene">@SCENE@</div>
+<header><div class="scene" aria-hidden="true">@SCENE@</div>
 <div class="bar"><div class="brand">飛脚 <span>Hikyaku</span></div><div class="spacer"></div>
 <button title="Settings" data-icon="gear" id="gear"></button><button title="Minimize" data-icon="min" onclick="send('min')"></button><button title="Maximize" data-icon="max" onclick="send('max')"></button><button title="Close" data-icon="x" class="close" onclick="send('close')"></button></div>
-<h1 id="headline" role="status">New transfer</h1>
+<h1 id="headline">New transfer</h1><span id="announcement" class="sr" role="status" aria-atomic="true"></span>
 </header>
 <main id="home">
 <div class="tabs"><button data-icon="copy" data-mode="copy">Copy</button><button data-icon="move" data-mode="move">Move</button><button data-icon="shield" data-mode="test">Test</button><div class="spacer"></div><button id="queueOpen" data-icon="list">Queue</button><button id="recovery" data-icon="list" onclick="send('jobs')">Recovery</button></div>
 <div class="panel paths">
 <div class="row"><i data-icon="files"></i><div class="flex"><b id="srcTitle">Drop files or folders here</b><div class="sub" id="srcDesc">Or paste from Explorer with Ctrl + V</div></div>
-<button id="list" hidden data-icon="list">Review</button><button data-icon="plus" onclick="pick('files')">Files</button><button data-icon="folder" onclick="pick('folder')">Folder</button></div>
+<button id="list" hidden data-icon="list">Review</button><button id="files" data-icon="plus" onclick="pick('files')">Files</button><button data-icon="folder" onclick="pick('folder')">Folder</button></div>
 <div class="row" id="target"><i data-icon="folder"></i><div class="flex"><b>Destination</b><div class="sub" id="dest">Choose a folder</div></div><button onclick="pick('destination')">Browse</button></div>
 <div class="row" id="match" hidden><i data-icon="shield"></i><div class="flex"><label for="expected"><b>Expected checksum</b></label><input id="expected" placeholder="Optional · Paste a hash for one file"><div id="listName" class="sub" hidden></div></div><button id="importList">Load list</button></div>
 </div>
 <div class="fields"><label>Verification<select id="algorithm"></select></label><label id="collision">If a file exists<select id="conflict"><option value="ask">Ask before copying</option><option value="skip">Skip existing</option><option value="both">Keep both</option><option value="newer">Replace older · keep backup</option></select></label></div>
-<footer><div class="flex sub" id="hint"></div><button id="enqueue" data-icon="plus">Queue copy</button><button id="go" class="primary" data-icon="right">Start copy</button></footer>
+<footer><div class="flex sub" id="hint"></div><button id="enqueue" data-icon="plus">Queue copy</button><button id="go" aria-describedby="hint" class="primary" data-icon="right">Start copy</button></footer>
 </main>
 <main id="progress" hidden>
 <div class="meter"><strong id="percent">0%</strong><span id="eta"></span><div class="spacer"></div><button id="queueProgress" hidden>Queue</button><button id="pause" data-icon="pause">Pause</button><button id="cancel" data-icon="stop">Stop</button></div>
 <div class="track" role="progressbar" aria-label="Transfer progress" aria-valuenow="0"><div id="bar"></div></div>
-<div class="chart"><svg viewBox="0 0 700 85" preserveAspectRatio="none"><defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".34"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="area" fill="url(#fill)"/><path id="line" stroke="currentColor" stroke-width="2" fill="none"/></svg></div>
+<div class="chart" aria-hidden="true"><svg viewBox="0 0 700 85" preserveAspectRatio="none"><defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".34"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="area" fill="url(#fill)"/><path id="line" stroke="currentColor" stroke-width="2" fill="none"/></svg></div>
 <div class="metrics"><div>Speed<b id="speed"></b></div><div id="copied">Copied<b id="amount"></b></div><div>Read back<b id="verified"></b></div><div>Files<b id="count"></b></div></div>
 <div class="row file"><i data-icon="files"></i><div class="flex"><b id="phase"></b><div class="sub" id="path"></div></div></div>
 <footer><button id="report" data-icon="list">File report</button><span id="summary" class="sub"></span><div class="spacer"></div><button class="primary" id="again" hidden>New transfer</button></footer>
 </main>
-<dialog id="settings"><h2>Settings</h2><h3>Appearance</h3>
+<dialog id="settings" aria-labelledby="settingsTitle"><h2 id="settingsTitle">Settings</h2><h3>Appearance</h3>
 <div id="themes"><button data-theme="pine">Pine</button><button data-theme="dusk">Dusk</button><button data-theme="snow">Snow</button></div>
-<h3><label for="workers">File workers</label></h3><input type="number" min="0" step="1" id="workers" value="0"><p id="cpu"></p>
+<h3><label for="workers">File workers</label></h3><input type="number" min="0" step="1" id="workers" aria-describedby="cpu" value="0"><p id="cpu"></p>
 <h3><label for="shell">Explorer Ctrl + V</label></h3>
-<select id="shell"><option value="off">Off · Use Windows</option><option value="ask">Ask each time</option><option value="auto">Automatically copy and move with Hikyaku</option></select>
+<select id="shell" aria-describedby="shellHelp"><option value="off">Off · Use Windows</option><option value="ask">Ask each time</option><option value="auto">Automatically copy and move with Hikyaku</option></select>
 <p id="shellHelp">Applies to supported folders while Hikyaku is open or minimized. Resets on exit.</p>
 <div class="end"><button id="updatesOpen">Check for updates</button><div class="spacer"></div><button class="primary" onclick="by('settings').close()">Done</button></div></dialog>
 <dialog id="updates" aria-labelledby="updatesTitle">
@@ -49,10 +49,10 @@
 <dialog id="jobs" aria-labelledby="jobsTitle"><h2 id="jobsTitle">Recovery &amp; recent transfers</h2><p>Resume interrupted jobs or recheck up to five recent verified transfers. Rechecking only reads files.</p><details class="recoveryHelp"><summary>Which files should I keep?</summary>
 <p>Keep the original, the destination and any files ending in <b>-partial</b>, <b>-previous</b> or <b>-moved</b>. Leave their names unchanged for Resume.</p>
 <p>Resume checks recorded copies and retries unfinished work. Recheck only reads files. If a check fails, open the file report, save it and compare both versions in a separate folder before retrying.</p></details><div id="joblist"></div><div class="end"><button onclick="by('jobs').close()">Close</button></div></dialog>
-<dialog id="details"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="exportList" hidden>Save checksums</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
-<dialog id="chooser"><h2>Paste files</h2><p id="route"></p><button data-icon="folder" id="windows">Use Explorer</button><button data-icon="shield" id="choose">Use Hikyaku</button><button data-icon="copy" id="older">Hikyaku · Replace older and keep backup</button><div class="end"><button id="dismiss">Cancel</button></div></dialog>
-<dialog id="confirm"><h2 id="question"></h2><p id="explain"></p><div class="end"><button onclick="by('confirm').close()">Go back</button><button id="approve" class="primary">Continue</button></div></dialog>
-<dialog id="conflicts">
+<dialog id="details" aria-labelledby="detailTitle"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="exportList" hidden>Save checksums</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
+<dialog id="chooser" aria-labelledby="chooserTitle" aria-describedby="route"><h2 id="chooserTitle">Paste files</h2><p id="route"></p><button data-icon="folder" id="windows">Use Explorer</button><button data-icon="shield" id="choose">Use Hikyaku</button><button data-icon="copy" id="older">Hikyaku · Replace older and keep backup</button><div class="end"><button id="dismiss">Cancel</button></div></dialog>
+<dialog id="confirm" aria-labelledby="question" aria-describedby="explain"><h2 id="question"></h2><p id="explain"></p><div class="end"><button onclick="by('confirm').close()">Go back</button><button id="approve" class="primary">Continue</button></div></dialog>
+<dialog id="conflicts" aria-labelledby="duplicates" aria-describedby="collisionInfo">
 <h2 id="duplicates"></h2><p id="collisionInfo"></p>
 <div id="duplicatesList"></div>
 <div class="end"><button data-choice="cancel">Cancel</button><div class="spacer"></div><button data-choice="skip">Skip existing</button><button data-choice="replace">Replace &amp; back up</button><button class="primary" data-choice="both">Keep both</button></div>
