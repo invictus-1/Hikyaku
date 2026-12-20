@@ -288,13 +288,34 @@ mod tests {
                 0
             );
             assert!(!monitors.is_empty());
-            for monitor in monitors {
-                let popup = prepare_update(monitor, null());
-                assert!(!popup.is_null());
-                assert_eq!(IsWindowVisible(popup), 0);
-                check_layout(popup, monitor);
-                assert_ne!(DestroyWindow(popup), 0);
+            let foreground = GetForegroundWindow();
+            for context in [
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                DPI_AWARENESS_CONTEXT_UNAWARE,
+            ] {
+                assert!(!SetThreadDpiAwarenessContext(context).is_null());
+                for &monitor in &monitors {
+                    let popup = prepare_update(monitor, null());
+                    assert!(!popup.is_null());
+                    assert_eq!(IsWindowVisible(popup), 0);
+                    check_layout(popup, monitor);
+                    let mut rect = RECT::default();
+                    assert_ne!(GetClientRect(popup, &mut rect), 0);
+                    // Target the close button in our hidden preview only.
+                    assert_eq!(
+                        SendMessageW(popup, WM_MOUSEACTIVATE, 0, 0),
+                        MA_NOACTIVATE as isize
+                    );
+                    SendMessageW(
+                        popup,
+                        WM_LBUTTONUP,
+                        0,
+                        (rect.right - 10) as isize | (16 << 16),
+                    );
+                    assert_eq!(IsWindow(popup), 0);
+                }
             }
+            assert_eq!(GetForegroundWindow(), foreground);
             SetThreadDpiAwarenessContext(old);
             assert_eq!(GetClipboardSequenceNumber(), seq);
         }
@@ -308,9 +329,11 @@ mod tests {
             let foreground = GetForegroundWindow();
             let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY);
             let started = Instant::now();
+            let mut state = 0;
+            let hr = windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut state);
             assert!(
                 preview(),
-                "Windows declined the notice or could not show it"
+                "Preview unavailable. Windows notification state {state}, HRESULT {hr}"
             );
             assert!(!preview(), "Only one notice should be visible");
             let popup = FindWindowW(

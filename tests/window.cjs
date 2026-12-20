@@ -172,6 +172,17 @@ for (const cut of [false,true]) {
   assert(!by("expected").hidden && by("listName").hidden);
   w.close();
 }
+{
+  const {w,by,messages}=launch();
+  w.receive({jobs:[{id:"124-1.job",job:{sources:fixture.paste,destination:fixture.dest,algorithm:"BLAKE3",workers:1,conflict:"replace",mode:"copy"},files:1,completed:0}]});
+  by("joblist").querySelector("button").click();
+  assert.match(by("explain").textContent,/previously approved/);
+  by("approve").click();
+  const start=messages.find(v=>v.cmd==="start");
+  assert.equal(start.resume,"124-1.job");
+  assert.equal(start.job.conflict,"ask");
+  w.close();
+}
 for(const result of ["pass","stop","hold","skipped","error"]) {
   const {w,by,messages}=launch();
   const starts=()=>messages.filter(v=>v.cmd==="start");
@@ -183,6 +194,10 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
     by("enqueue").click();
   }
   assert.equal(starts().length,0);
+  assert.deepEqual(messages.filter(v=>v.cmd==="waiting").at(-1),{cmd:"waiting",count:3});
+  w.receive({confirmExit:true});
+  assert(by("confirm").open);
+  by("confirm").close();
   by("queueOpen").click();
   by("queueRows").querySelector('[aria-label="Down · copy 1"]').click();
   by("queueRows").querySelector('[aria-label="Remove · copy 3"]').click();

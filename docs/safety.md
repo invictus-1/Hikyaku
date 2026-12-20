@@ -7,9 +7,16 @@
 - During a copy, Hikyaku creates a new file in the destination with a name ending in `-partial`. A successful transfer renames this file to the final name. A canceled or failed transfer may leave a partial file. Treat it as incomplete.
 - Verified transfers hash the source while writing, flush the staged data and hash it again from the destination handle. The final name is assigned only after the digests match. Windows and device caches can still serve read-back. Verification cannot guarantee durable media or protect against later corruption.
 - Hikyaku asks Windows to reject conflicting writers on open source files. The final rename never requests replacement of an existing entry. If another program claims a name, the transfer fails or tries a numbered name under Keep both.
+- Explicit Replace requires verification. Hikyaku saves the destination file ID, volume serial number, length and modification time at review and checks them against the open file before the backup rename. A locked, multiply linked or unidentifiable destination can prevent replacement. Use Skip or Keep both instead. These checks do not detect every possible in-place edit with preserved metadata.
 - Replace older rechecks the existing file's date, then renames it to a sibling ending in `-previous`. Hikyaku tries to restore it if the next rename fails. The two renames are separate operations. An interruption between them can leave the previous version under its backup name.
 - Move writes a verified copy first, then renames the source to a sibling ending in `-moved`. It leaves empty source folders in place. If the source rename fails, both the original and the verified destination can remain.
 - To recover a file, check the report for its path and copy the retained version into a separate folder. Compare the contents before deciding which version to use. Very long names may be shortened in the retained filename. Save the JSON report before closing the window. It contains local paths and checksums.
+
+## After an interruption
+
+1. Leave the source folder, destination and any siblings ending in `-partial`, `-previous` or `-moved` unchanged. If a drive disconnected, reconnect the original volume before retrying.
+2. Open **Recovery** and confirm the recorded route. Choose **Recheck** for a completed job or **Resume** for an interrupted one. If the previous version is present under its backup name and the destination is empty, Resume verifies recorded checksums before restoring it.
+3. If the file report says that a backup is missing, changed or ambiguous, stop and save the report. Compare independent copies in a separate folder. Never treat a partial as complete. Older approved jobs may lack a file ID. Review those collisions again in a new transfer after accounting for both versions.
 
 ## Scope
 

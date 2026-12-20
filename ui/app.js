@@ -370,6 +370,7 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
   if (mode !== "test" && !destination) return pick("destination");
   const job = currentJob();
   if (!job) return;
+  if (mode==="copy" && job.algorithm==="Off" && job.conflict==="newer") return toast("Select verification to replace older files.");
   const list = mode==="test" && !audit && !resume ? manifest : "";
   if (list && sources.length!==1) return toast("Select exactly one folder for this checksum list.");
   const begin = () => {
@@ -471,7 +472,9 @@ function recovery(rows) {
           destination = job.destination;
           mode = job.mode;
           by("workers").value = job.workers;
-          by("conflict").value = job.conflict;
+          // Replace is a saved decision, never a selectable policy for a new job.
+          // Resume reads the approved identities and policy from the native journal.
+          by("conflict").value = job.conflict === "replace" ? "ask" : job.conflict;
           by("algorithm").value = algorithm;
           render();
           startJob(id);
@@ -655,9 +658,9 @@ by("conflicts").oncancel = (event) => {event.preventDefault();resolveConflict("c
 function showConflicts(rows,moving) {
   text("duplicates", rows.length===1?"A file already exists":rows.length+" files already exist");
   const same = rows.some(r=>r.source===r.target);
-  document.querySelector('[data-choice="replace"]').hidden=same;
+  document.querySelector('[data-choice="replace"]').hidden=same || by("algorithm").value==="Off";
   text("collisionInfo","Choose for all listed files. Keep both numbers the incoming copy. " +
-    (same?"A file cannot replace itself.":"Replace retains the old version beside the new one.")+
+    (same?"A file cannot replace itself.":by("algorithm").value==="Off"?"Replacement requires verification.":"Replace retains the old version beside the new one.")+
     (moving?" Skipped sources stay in place.":""));
   const list=by("duplicatesList");
   list.replaceChildren();

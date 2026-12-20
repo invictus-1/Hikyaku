@@ -2,9 +2,9 @@
 
 **Updated 20 December 2026 · 0.2 preview · Distribution on hold**
 
-**18 of 29 items complete (62%)** · Safety 7/9 · Explorer and updates 5/8 · Performance 6/8 · Release 0/4. Each item counts once, regardless of effort.
+**21 of 29 items complete (72%)** · Safety 8/9 · Explorer and updates 6/8 · Performance 6/8 · Release 1/4. Each item counts once, regardless of effort.
 
-The next integrity milestone is a repeatable, independently verified transfer after Windows restarts. Use disposable files for preview testing.
+**Next goal · 80%** requires 24 completed items (83% rounded). The next three targets are the visible reminder, live Explorer handling on disposable data and the worker comparison on other device types. These need a desktop that accepts notifications, controlled Explorer trials and suitable hardware. Keep the independent post-restart audit as a separate release check. Use disposable files for preview testing.
 
 [Engineering notes](docs/notes.md) · [Safety and recovery](docs/safety.md) · [Benchmark evidence](docs/benchmark.md)
 
@@ -18,7 +18,7 @@ The next integrity milestone is a repeatable, independently verified transfer af
 - [x] Block Resume before writing if an entry with a saved checksum has changed. Test with a modified named stream.
 - [x] Record and recheck previous versions independently of incoming files. Exercise the journal with synthetic backups.
 - [x] Require matching destination and retained-original checksums before closing an interrupted publication. Exercise missing, damaged, ambiguous and legacy records with disposable fixtures.
-- [ ] Validate the entire replacement path in isolation, including interrupted publication, missing backups, drive removal, low space and concurrent writes.
+- [x] Validate the entire replacement path in isolation, including interrupted publication, missing backups, drive removal, low space and concurrent writes. [Isolated copy tests](src/replacement_tests.rs) inject Windows errors for disconnection and disk full. Physical removal, actual space exhaustion and live Explorer moves still need validation before release.
 
 **Exit criteria** · For every trial, compare the independent source manifest with each destination, retained original and expected backup immediately, after scanning and after reboot. Document any discrepancy. An unexplained missing or changed file blocks a release.
 
@@ -31,7 +31,7 @@ The next integrity milestone is a repeatable, independently verified transfer af
 - [ ] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled.
 - [x] Revalidate the original Explorer action and file selection at transfer start and the clipboard and folder after conflict review.
 - [ ] Validate live automatic Ctrl+C and Ctrl+X followed by paste, including stale selections, Explorer tabs, desktop destinations, conflicting names and cancellation.
-- [ ] Investigate a supported on-demand Explorer extension for context menus and drag-and-drop. Document the exact Windows operations it can handle and preserve a direct Explorer fallback.
+- [x] Investigate a supported on-demand Explorer extension for context menus and drag-and-drop. [Document the supported actions](docs/explorer.md) and preserve a direct Explorer fallback. The extension itself is proposed.
 
 **Exit criteria** · No duplicate transfers, lost cut selections or unexpected replacements. Closing Hikyaku ends reminders and shortcut handling. No login entry or resident service is planned.
 
@@ -48,10 +48,10 @@ The next integrity milestone is a repeatable, independently verified transfer af
 
 **Exit criteria** · Publish medians, ranges, build identifiers and independent checksums. Label inconclusive results and slower cases. Compare equivalent verification settings.
 
-## 4. Release readiness · Planned
+## 4. Release readiness · In progress
 
 - [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI.
-- [ ] Add checksum manifest import and export, queue controls and clearer recovery instructions.
+- [x] Add [checksum manifest import and export](README.md#portable-checksum-lists), [queue controls](README.md#copy-queue) and [clearer recovery instructions](docs/safety.md#after-an-interruption).
 - [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback.
 - [ ] Test the update reminder against a real stable release from an older build. Keep installation user-initiated.
 

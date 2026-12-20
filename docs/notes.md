@@ -2,6 +2,20 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · Copy queue, manifests and replacement safety
+
+**Progress** · 21 of 29 roadmap items are complete. The three new items cover the queue and manifest features, isolated replacement validation and the [Explorer extension investigation](explorer.md). Automatic Explorer routing remains opt-in. No shell extension was registered. Protection and quarantine were left alone.
+
+**Queue** · The queue snapshots source paths, destination, worker setting, algorithm and conflict policy. It runs verified copies in sequence. A stop, skip, failure or open dialog holds the remaining items. Earlier progress messages cannot update a later transfer. Waiting entries are session-only. Exiting with entries pending asks for confirmation. Moves and automatic replacement of older files require separate review. The report belongs to the current transfer, so hold the queue to export an intermediate report.
+
+**Lists** · The importer matches relative names to a scan of the selected folder. It never uses a supplied filename as a path to open. The tests covered a SHA-256 reference value, UTF-8 names, a BOM, empty files, text and binary separators, malformed input, traversal, missing or mismatched data, duplicate names and refused overwrite. Export writes a fresh staging file and flushes it before publication. See [list format and limitations](../README.md#portable-checksum-lists).
+
+**Replacement** · The previous review used size and modification time alone. Explicit replacement now requires the same file and volume IDs too. Older jobs without a usable identity can fail closed. A saved replacement decision is loaded from the journal on Resume. It cannot silently become the default for the next transfer. Replacement requires verification, including the Replace older option.
+
+**Isolated trials** · Eight copy-only tests ran in debug and optimized builds. The tests exercised real renames within new fixture directories and checked source, published copy, retained previous version and journal recheck. They included a same-size substitution with the original timestamp, a writer holding the destination open, missing backup, interruption between renames, unverified replacement, disk full at flush and disconnection during publication with or without a successful rollback. A separate Python SHA-256 and filename comparison passed on 31 files in the nine latest debug fixtures, including partials. Disk-full and disconnection are injected error paths. Live cuts, physical disconnect, actual disk exhaustion and the post-reboot audit remain outstanding.
+
+**Desktop and builds** · 39 selected Rust tests passed in debug, plus 12 focused release tests, simulated window checks, formatting, Clippy with warnings denied and Windows debug and release builds. The main test suite excluded live transfer cases and the previously flagged test binary. Hidden preview placement and close-button handling passed on both monitors at 144 DPI and in a 96 DPI virtualized context. The foreground window and clipboard sequence were unchanged. Windows returned [QUNS_BUSY](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ne-shellapi-query_user_notification_state) for the separate visible preview. The visible minimized-window test remains open. The benchmark helper's read-only `--storage` check classified all three mounted drive letters as NVMe. No HDD, removable or SMB results were inferred.
+
 ## 20 December 2026 · Pause and stop
 
 **Transfer controls** · In `1ce9845`, paused workers wait for a signal. Stop wakes all of them and stays final even if Resume arrives late. A cancellation during conflict review prevents a late answer from starting a new journal. The window excludes paused time from its average speed and keeps “Stopping…” visible while the engine returns. Current I/O can still finish before a worker reaches the next checkpoint.

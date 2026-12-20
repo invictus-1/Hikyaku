@@ -29,6 +29,9 @@ mod control_tests;
 mod journal;
 #[path = "manifest.rs"]
 mod manifest;
+#[cfg(test)]
+#[path = "replacement_tests.rs"]
+mod replacement_tests;
 use journal::{Event, Journal, Proof, State};
 pub use journal::{Pending, history, pending, recheck, resume};
 pub use manifest::{export_manifest, verify_manifest};
@@ -86,6 +89,8 @@ pub struct Timings {
 pub struct Control {
     #[cfg(test)]
     corrupt_before_readback: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fault: Option<replacement_tests::Fault>,
     state: AtomicU8,
     parked: Mutex<usize>,
     wake: Condvar,
@@ -312,6 +317,8 @@ struct Item {
     modified: u64,
     #[serde(default)]
     approved: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_id: Option<(u64, u32)>,
 }
 struct Plan<'a> {
     job: &'a Job,
@@ -367,6 +374,7 @@ impl Plan<'_> {
                     len: m.len(),
                     modified: m.last_write_time(),
                     approved: None,
+                    approved_id: None,
                 });
             } else {
                 return Err(issue("Unsupported source"));
@@ -498,7 +506,15 @@ fn prepare(
             if !existing.is_file() {
                 return Err(issue("A folder occupies the destination"));
             }
+            // Capture metadata and identity from the same handle. A locked file
+            // can still be skipped or numbered, but cannot be approved for replacement.
+            let reviewed = open(&item.dst, false).ok();
+            let existing = match &reviewed {
+                Some(file) => file.metadata()?,
+                None => existing,
+            };
             item.approved = Some((existing.len(), existing.last_write_time()));
+            item.approved_id = reviewed.as_ref().and_then(|f| identity(f).ok());
             collisions.push(Collision {
                 source: item.src.clone(),
                 target: item.dst.clone(),
@@ -521,6 +537,19 @@ fn prepare(
         {
             return Err(issue("A file cannot replace itself. Choose Keep both."));
         }
+    }
+    if matches!(resolved.conflict, Conflict::Replace | Conflict::Newer) && job.algorithm == "Off" {
+        return Err(issue("Choose verification before replacing files"));
+    }
+    if matches!(resolved.conflict, Conflict::Replace)
+        && plan
+            .items
+            .iter()
+            .any(|item| item.approved.is_some() && item.approved_id.is_none())
+    {
+        return Err(issue(
+            "Unable to identify a destination during review. Retry, skip or keep both.",
+        ));
     }
     c.checkpoint()?;
     let job = &resolved;
@@ -628,6 +657,7 @@ fn dispatch(
                             index: *i,
                             modified: item.modified,
                             approved: item.approved,
+                            approved_id: item.approved_id,
                             journal,
                             streams: vec![],
                         };
@@ -783,6 +813,7 @@ struct Task<'a> {
     index: usize,
     modified: u64,
     approved: Option<(u64, u64)>,
+    approved_id: Option<(u64, u32)>,
     journal: Option<&'a Journal>,
     streams: Vec<(String, String)>,
 }
@@ -1101,6 +1132,10 @@ fn process(
             out.rewind()?;
             out.write_all(b"!")?;
         }
+        #[cfg(test)]
+        if matches!(c.fault, Some(replacement_tests::Fault::DiskFull)) {
+            return Err(io::Error::from_raw_os_error(112));
+        }
         c.measure(|t| &t.flush_ns, || out.sync_all())?;
         c.measure(
             |t| &t.verify_ns,
@@ -1121,11 +1156,19 @@ fn process(
     }
     c.checkpoint()?;
     let mut backup = None;
-    if matches!(job.conflict, Conflict::Newer | Conflict::Replace) && e.target.try_exists()? {
+    let replacing =
+        matches!(job.conflict, Conflict::Newer | Conflict::Replace) && e.target.try_exists()?;
+    if matches!(job.conflict, Conflict::Replace) && task.approved.is_some() && !replacing {
+        return Err(issue(
+            "Reviewed destination disappeared. Inspect the folder before retrying.",
+        ));
+    }
+    if replacing {
         let mut old = open(&e.target, true)?;
         let meta = old.metadata()?;
         if matches!(job.conflict, Conflict::Replace)
-            && task.approved != Some((meta.len(), meta.last_write_time()))
+            && (task.approved != Some((meta.len(), meta.last_write_time()))
+                || task.approved_id != Some(identity(&old)?))
         {
             return Err(issue(
                 "Destination changed after review. Existing file kept.",
@@ -1137,6 +1180,17 @@ fn process(
         let save = unique(&e.target, "previous");
         let record = if task.journal.is_some() && alg != "Off" {
             let proof = previous_proof(&e.target, &mut old, alg, c, buf)?;
+            if let Some(state) = task.state()
+                && state.previous.is_some()
+                && !state
+                    .previous_proof
+                    .as_ref()
+                    .is_some_and(|(len, expected)| *len == meta.len() && expected == &proof)
+            {
+                return Err(issue(
+                    "Cannot confirm the previous version after interruption. Inspect both paths before retrying.",
+                ));
+            }
             Event::Backup(task.index, save.clone(), meta.len(), proof)
         } else {
             Event::Swap(task.index, save.clone())
@@ -1144,12 +1198,26 @@ fn process(
         task.save(record, true)?;
         c.checkpoint()?;
         rename(&old, &save)?;
+        #[cfg(test)]
+        if matches!(c.fault, Some(replacement_tests::Fault::Interrupted)) {
+            return Err(issue("Simulated interruption after backup"));
+        }
         backup = Some((old, save));
     }
     let base = e.target.clone();
     let mut number = 2;
     loop {
-        match rename(&out, &e.target) {
+        let publish = |f: &File| {
+            #[cfg(test)]
+            if matches!(c.fault, Some(replacement_tests::Fault::Offline))
+                || (matches!(c.fault, Some(replacement_tests::Fault::Disconnected))
+                    && std::ptr::eq(f, &out))
+            {
+                return Err(io::Error::from_raw_os_error(1167));
+            }
+            rename(f, &e.target)
+        };
+        match publish(&out) {
             Ok(()) => break,
             Err(err)
                 if matches!(job.conflict, Conflict::Both)
@@ -1160,7 +1228,7 @@ fn process(
             }
             Err(err) => {
                 if let Some((old, save)) = &backup
-                    && rename(old, &e.target).is_err()
+                    && publish(old).is_err()
                 {
                     e.detail
                         .push_str(&format!(" Previous version at {}", save.display()))

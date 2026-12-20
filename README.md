@@ -15,6 +15,14 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 3. Choose a checksum. BLAKE3 is the default. Test mode can also compare a single file with an expected digest.
 4. Press Start. Pause or stop between chunks. Open **File report** to see hashes, retained paths and errors. Save a JSON report before starting another transfer.
 
+### Copy queue
+
+Use **Queue copy** for each verified copy, then open **Queue** to review destinations, change the order, remove waiting jobs or start the batch. **Hold after current** lets a transfer finish. If a file fails, is skipped or you stop a job, the remaining copies wait for you. Opening a dialog at completion also holds the queue. Choose **Run queue** to continue. Moves, unverified copies and automatic replacement of older files require a separate transfer.
+
+Waiting jobs are in memory. Closing the app discards them after confirmation. Only started jobs have recovery records. To save a report before the next job starts, hold the queue first.
+
+### Recovery
+
 **Recovery** lists interrupted transfers and jobs with unfinished files. Choose Resume to retry the unfinished items in the saved plan. Files of at least 1 MiB can reuse a matching partial after checking its identity and comparing every saved byte with the source. Smaller files restart. Recovery always verifies the finished copy.
 
 **Recheck** in Recovery reads destinations, retained move originals and previous versions with saved checksums from up to five recent verified jobs. It checks the primary data and named streams independently. Resume runs the same checks on completed entries before continuing an interrupted job. A failed check blocks the retry and identifies the affected path in the file report.
@@ -32,6 +40,8 @@ In Settings, choose **Explorer Ctrl + V**. It starts off and resets on exit. Lea
 - **Ask each time** offers Explorer, Hikyaku, or Hikyaku with replacement of older versions.
 - **Automatically copy and move with Hikyaku** starts a verified copy for Ctrl+C or a recovery move for Ctrl+X when you paste into a supported folder. Both use BLAKE3. If files already exist, the app pauses for a decision before copying. Ambiguous clipboard actions and active selections in the app still get a chooser. Starting a move manually requires confirmation.
 
+[Explorer integration notes](docs/explorer.md) describe the proposed context menu and right-drag commands. Neither is installed in this preview.
+
 This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. A live two-file paste and Explorer fallback passed on Windows 11. If another shell extension handles Paste, its own chooser can appear after selecting Explorer. Other Windows builds, tab configurations and the desktop still need testing.
 
 Hikyaku compares an Explorer request with its original file list, destination, copy or cut action and clipboard sequence before starting. It checks the folder and clipboard again after conflict review. If either changed, paste again into the intended folder.
@@ -48,7 +58,15 @@ Use **Preview** to try a labelled sample without changing your reminder schedule
 
 [57 selectable variants](src/hash.rs) cover BLAKE3, BLAKE2b / BLAKE2s, XXH3, XXH64, XXH32, CRC-32, CRC-32C, CRC-64, Adler-32, SHA-1, SHA-2, SHA-3, Keccak, RIPEMD, Streebog, Whirlpool, Tiger, Tiger 2, SM3, GOST94, MD2, MD4, MD5, Grindahl, Panama and RadioGatun.
 
-Use BLAKE3 for routine verification or SHA-256 to compare a published SHA-256 checksum. Fast non-cryptographic and older hashes are for compatibility and accidental errors. Matching two hashes does not establish who supplied a file. **Off** is available for Copy only and skips read-back. Reports use JSON. Import of third-party checksum manifests is still planned.
+Use BLAKE3 for routine verification or SHA-256 to compare a published SHA-256 checksum. Fast non-cryptographic and older hashes are for compatibility and accidental errors. Matching two hashes does not establish who supplied a file. **Off** skips read-back and is available only for copies without replacement. Reports use JSON.
+
+### Portable checksum lists
+
+1. After a successful verified transfer or a Test, open **File report → Save checksums**. Choose a new filename. For a copy or move, the paths start at the destination. For tests, select a single folder or files in the same directory.
+2. To check those files later, choose **Test → Folder**, select the corresponding root folder and use **Load list**. Confirm the algorithm before selecting **Verify list**. The extensions `.sha256`, `.sha512`, `.b3` and `.md5` preselect a matching algorithm.
+3. Check the report for missing files or mismatches. Names are case-sensitive. Only listed primary file streams are checked. Extra files are ignored. Use **Recovery → Recheck** for named streams and retained copies.
+
+The list uses UTF-8 with one hex digest, a space, then an asterisk or another space followed by a relative filename per line. The importer accepts a UTF-8 BOM, comment lines starting with `#`, either Windows or Unix separators and lists up to 32 MiB. Absolute paths, parent traversal, alternate streams and duplicate names are rejected. The folder scan still applies the [ordinary-file safety rules](docs/safety.md). A checksum list cannot authorize a copy, move or replacement.
 
 ## Performance
 
