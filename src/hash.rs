@@ -124,6 +124,21 @@ registry! {
 }
 
 #[test]
+fn multi_file_and_parallel_blake3_match_at_chunk_boundaries() {
+    let data: Vec<u8> = (0..(4 << 20) + 37).map(|i| (i % 251) as u8).collect();
+    for n in [(1 << 20) - 1, 1 << 20, (1 << 20) + 1, 4 << 20, data.len()] {
+        let expected = blake3::hash(&data[..n]).to_hex().to_string();
+        for parallel in [true, false] {
+            let mut digest = hasher("BLAKE3", parallel);
+            for chunk in data[..n].chunks(1 << 20) {
+                digest.update(chunk);
+            }
+            assert_eq!(digest.finish(), expected);
+        }
+    }
+}
+
+#[test]
 fn streaming_vectors() {
     assert_eq!(NAMES.len(), 57);
     for name in NAMES {

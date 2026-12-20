@@ -23,7 +23,10 @@ pub(super) enum Event {
     Partial(usize, PathBuf, u64, u32),
     Swap(usize, PathBuf),
     Backup(usize, PathBuf, u64, Proof),
+    // Legacy publications have no digest until a separate Checked record.
     Published(usize, PathBuf, Option<PathBuf>),
+    MoveReady(usize, PathBuf, PathBuf, Proof),
+    CopyChecked(usize, PathBuf, Proof),
     Finished(usize),
     Checked(usize, Proof),
     Closed,
@@ -139,6 +142,17 @@ impl Journal {
                 }
                 Event::Published(i, dst, old) => {
                     states.entry(i).or_default().published = Some((dst, old))
+                }
+                Event::MoveReady(i, dst, retained, proof) => {
+                    let state = states.entry(i).or_default();
+                    state.published = Some((dst, Some(retained)));
+                    state.proof = Some(proof);
+                }
+                Event::CopyChecked(i, dst, proof) => {
+                    let state = states.entry(i).or_default();
+                    state.published = Some((dst, None));
+                    state.proof = Some(proof);
+                    state.done = true;
                 }
                 Event::Finished(i) => states.entry(i).or_default().done = true,
                 Event::Checked(i, proof) => {
@@ -311,6 +325,27 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
         {
             return Err(issue("Unsafe recovery path"));
         }
+        // check_completed already verified both files and any previous
+        // version. Only the journal needs finishing after this interruption.
+        if let Some(state) = journal.states.get(&i)
+            && let Some((dst, Some(retained))) = &state.published
+            && let Some(proof) = &state.proof
+        {
+            journal.record(Event::Finished(i), false)?;
+            c.count.fetch_add(1, Relaxed);
+            c.record(Entry {
+                source: item.src,
+                target: dst.clone(),
+                size: item.len,
+                status: "Recovered".into(),
+                hash: proof.hash.clone(),
+                detail: format!(
+                    "Move rechecked. Original retained at {}",
+                    retained.display()
+                ),
+            });
+            continue;
+        }
         for p in [&item.src, &item.dst] {
             let parent = p.parent().ok_or_else(|| issue("Invalid folder"))?;
             if dirs.insert(parent.to_owned()) {
@@ -326,6 +361,171 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     }
     dispatch(&job, c, &remaining, Some(&journal))?;
     Ok(start.elapsed())
+}
+
+#[cfg(test)]
+mod published_tests {
+    use super::*;
+
+    // Construct the filesystem and journal as they might look immediately after
+    // a crash. No actual source needs to be moved, replaced or removed.
+    struct Interrupted {
+        jobs: PathBuf,
+        id: String,
+        src: PathBuf,
+        dst: PathBuf,
+        retained: PathBuf,
+    }
+
+    fn fixture(legacy: bool, destination: &[u8], saved: Option<&[u8]>) -> Interrupted {
+        let root = PathBuf::from("local").join(format!(
+            "published-{}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            ID.fetch_add(1, Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let jobs = root.join("jobs");
+        let dest = root.join("out");
+        fs::create_dir(&dest).unwrap();
+        let src = root.join("sample.bin");
+        let dst = dest.join("sample.bin");
+        let retained = unique(&src, "moved");
+        File::create_new(&dst)
+            .unwrap()
+            .write_all(destination)
+            .unwrap();
+        if let Some(bytes) = saved {
+            File::create_new(&retained)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        }
+        let job = Job {
+            sources: vec![src.clone()],
+            destination: dest.clone(),
+            mode: Mode::Move,
+            conflict: Conflict::Skip,
+            algorithm: "BLAKE3".into(),
+            workers: 1,
+            expected: String::new(),
+        };
+        let items = [Item {
+            src: src.clone(),
+            dst: dst.clone(),
+            len: 4,
+            modified: 0,
+            approved: None,
+        }];
+        let journal = Journal::start(&jobs, &job, &items, &dest).unwrap();
+        let record = if legacy {
+            Event::Published(0, dst.clone(), Some(retained.clone()))
+        } else {
+            Event::MoveReady(
+                0,
+                dst.clone(),
+                retained.clone(),
+                Proof {
+                    hash: blake3::hash(b"good").to_hex().to_string(),
+                    streams: vec![],
+                },
+            )
+        };
+        journal.record(record, true).unwrap();
+        drop(journal);
+        let id = pending(&jobs).unwrap()[0].id().to_owned();
+        Interrupted {
+            jobs,
+            id,
+            src,
+            dst,
+            retained,
+        }
+    }
+
+    impl Interrupted {
+        fn blocked(&self, reason: &str) {
+            let path = self.jobs.join(&self.id);
+            let before = fs::read(&path).unwrap();
+            let c = Control::default();
+            let error = resume(&self.jobs, &self.id, &c).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(c.complete.load(Relaxed), 0);
+            assert_eq!(c.bytes.load(Relaxed), 0);
+            assert_eq!(fs::read(path).unwrap(), before);
+            assert_eq!(pending(&self.jobs).unwrap().len(), 1);
+        }
+    }
+    #[test]
+    fn interrupted_move_verifies_both_paths_before_closing() {
+        let f = fixture(false, b"good", Some(b"good"));
+        let c = Control::default();
+        resume(&f.jobs, &f.id, &c).unwrap();
+        assert_eq!(c.log.lock().unwrap()[0].status, "Recovered");
+        assert_eq!(c.bytes.load(Relaxed), 0);
+        assert_eq!(c.complete.load(Relaxed), 1);
+        assert_eq!(c.skipped.load(Relaxed), 0);
+        assert!(pending(&f.jobs).unwrap().is_empty());
+        let audit = Control::default();
+        recheck(&f.jobs, &f.id, &audit).unwrap();
+        assert_eq!(audit.complete.load(Relaxed), 2);
+        assert_eq!(fs::read(f.dst).unwrap(), b"good");
+        assert_eq!(fs::read(f.retained).unwrap(), b"good");
+        assert!(!f.src.exists());
+    }
+    #[test]
+    fn interrupted_move_rejects_equal_size_damage_and_missing_files() {
+        fixture(false, b"oops", Some(b"good")).blocked("Destination failed recheck");
+        fixture(false, b"good", Some(b"oops")).blocked("Retained original failed recheck");
+        fixture(false, b"good", None).blocked("Retained original failed recheck");
+    }
+    #[test]
+    fn interrupted_move_preserves_ambiguous_or_legacy_states() {
+        let f = fixture(false, b"good", None);
+        File::create_new(&f.src)
+            .unwrap()
+            .write_all(b"good")
+            .unwrap();
+        f.blocked("original path");
+        assert_eq!(fs::read(f.src).unwrap(), b"good");
+        assert!(!f.retained.exists());
+        fixture(true, b"good", Some(b"good")).blocked("no completed verification record");
+    }
+    #[test]
+    fn interrupted_move_checks_streams_and_previous_version() {
+        let f = fixture(false, b"good", Some(b"good"));
+        File::create_new(stream_path(&f.dst, ":note"))
+            .unwrap()
+            .write_all(b"extra")
+            .unwrap();
+        f.blocked("Named streams changed");
+        let f = fixture(false, b"good", Some(b"good"));
+        let (journal, _) = Journal::open(&f.jobs.join(&f.id)).unwrap();
+        let previous = unique(&f.dst, "previous");
+        journal
+            .record(
+                Event::Backup(
+                    0,
+                    previous.clone(),
+                    3,
+                    Proof {
+                        hash: blake3::hash(b"old").to_hex().to_string(),
+                        streams: vec![],
+                    },
+                ),
+                true,
+            )
+            .unwrap();
+        drop(journal);
+        File::create_new(previous)
+            .unwrap()
+            .write_all(b"bad")
+            .unwrap();
+        f.blocked("Previous version failed recheck");
+    }
 }
 
 #[test]

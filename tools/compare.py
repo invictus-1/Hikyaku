@@ -1,5 +1,6 @@
 """Run from the repository root on Windows. Never reuses an output folder."""
 import argparse
+import ctypes
 from datetime import datetime
 import hashlib
 import json
@@ -14,8 +15,29 @@ import time
 
 MiB = 1024**2
 BASE = Path("local").resolve()
-EXE = Path("target/release/examples/bench.exe").resolve()
+EXE = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release/examples/bench.exe").resolve()
 APPS = ["shell", "tera", "Off", "tera-verify", "BLAKE3"]
+WORKERS = ["1", "2", "4", "8", "16", "32"]
+PAIR = ["baseline", "candidate"]
+
+
+def process_cost(proc):
+    """Use the completed process handle so short-lived peaks aren't sampled away."""
+    class Counters(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32),
+                    ("peak_working_set", ctypes.c_size_t), ("other", ctypes.c_size_t * 7)]
+
+    win = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = ctypes.c_void_p(int(proc._handle))
+    times = [ctypes.c_uint64() for _ in range(4)]
+    if not win.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    mem = Counters()
+    mem.size = ctypes.sizeof(mem)
+    if not win.K32GetProcessMemoryInfo(handle, ctypes.byref(mem), mem.size):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return {"cpu_seconds": (times[2].value + times[3].value) / 10_000_000,
+            "peak_working_set": mem.peak_working_set}
 
 
 def payloads(name):
@@ -79,13 +101,15 @@ def manifest(root):
     return data
 
 
-def audit_only(folder, rounds, automatic):
+def audit_only(folder, rounds, automatic, mixed_workers=False, paired=False):
     """No launches or writes. Derive the required runs independently of the logs."""
     root = plain(folder).resolve(strict=True)
     if root.parent != BASE or not root.name.startswith(("bench-", "automatic-")):
         raise ValueError("Choose a benchmark directory immediately below local/")
-    workloads = ("small", "mixed", "large")
-    engines = ["BLAKE3"] if automatic else APPS
+    workloads = ("mixed",) if mixed_workers or paired else ("small", "mixed", "large")
+    engines = WORKERS if mixed_workers else ["BLAKE3"] if automatic else APPS
+    if paired:
+        engines = PAIR
     required = {f"run-{i}-{name}-{key}" for i in range(rounds)
                 for name in workloads for key in engines}
     actual = {p.name for p in root.glob("run-*")}
@@ -149,26 +173,32 @@ def teracopy(folder, src, dst, verify, count):
                 raise ValueError("TeraCopy did not record matching BLAKE3 hashes")
         start = datetime.fromisoformat(runs[0][1])
         end = datetime.fromisoformat(runs[-1][2])
-        return dict(seconds=(end-start).total_seconds(), wall=wall,
+        return dict(seconds=(end-start).total_seconds(), wall=wall, **process_cost(proc),
                     algorithm=json.loads(runs[0][3])["hash"])
 
 
-def benchmark(root, rounds, tune, automatic=False):
+def benchmark(root, rounds, tune, automatic=False, review=False, mixed_workers=False, baseline=None):
     if not EXE.is_file():
         raise ValueError("Build the release bench example first")
     root.mkdir(parents=True)
+    if baseline and (not baseline.is_file() or baseline.samefile(EXE)):
+        raise ValueError("Choose a separate baseline benchmark helper")
+    if mixed_workers or baseline:
+        tune = review = True
     if not tune and not automatic:
         portable(root / "tera", False)
         portable(root / "tera-verify", True)
-    for name in ["small", "mixed", "large"]:
+    for name in (["mixed"] if mixed_workers or baseline else ["small", "mixed", "large"]):
         src = root / "source" / name
         size, count = fixture(src, name)
         expected = manifest(src)
-        apps = ["1", "2", "4", "8", "16", "32"] if tune and name != "large" else APPS
+        apps = WORKERS if tune and name != "large" else APPS
         if tune and name == "large":
             apps = ["1", "0"]
         if automatic:
             apps = ["BLAKE3"]
+        if baseline:
+            apps = PAIR
         for trial in range(rounds):
             order = apps[trial % len(apps):] + apps[:trial % len(apps)]
             for key in order:
@@ -178,11 +208,20 @@ def benchmark(root, rounds, tune, automatic=False):
                     result = teracopy(root / key, src, dst, key == "tera-verify", count)
                 else:
                     start = time.perf_counter()
-                    r = subprocess.run([EXE, "BLAKE3" if tune else key, src, dst,
-                                        key if tune else "0", "ask" if automatic else "skip"],
-                                       check=True, capture_output=True)
-                    result = json.loads(r.stdout)
-                    result["wall"] = time.perf_counter() - start
+                    policy = "ask" if automatic or review else "skip"
+                    helper = baseline if key == "baseline" else EXE
+                    workers = "4" if baseline else key if tune else "0"
+                    with subprocess.Popen([helper, "BLAKE3" if tune else key, src, dst,
+                                           workers, policy],
+                                          stdout=subprocess.PIPE) as proc:
+                        stdout, _ = proc.communicate()
+                        elapsed = time.perf_counter() - start
+                        if proc.returncode:
+                            raise RuntimeError(f"{key} failed with exit code {proc.returncode}")
+                        result = json.loads(stdout)
+                        result.update(wall=elapsed, **process_cost(proc))
+                        if key != "shell":
+                            result["conflict"] = policy
                 check = time.perf_counter()
                 if list(dst.iterdir()) != [dst / name] or manifest(dst / name) != expected:
                     raise ValueError(f"Output differs: {dst}")
@@ -199,19 +238,23 @@ def benchmark(root, rounds, tune, automatic=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--tune", action="store_true")
+    parser.add_argument("--mixed-workers", action="store_true", help="Sweep 1 to 32 workers on verified mixed files with conflict review")
+    parser.add_argument("--baseline", type=Path, help="Alternate a trusted earlier bench.exe with the current build, using 4 workers on mixed files")
     parser.add_argument("--automatic", action="store_true", help="Just Hikyaku with collision review enabled and BLAKE3 verification")
+    parser.add_argument("--review", action="store_true", help="Use Hikyaku's collision review during the full comparison")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--audit-only", type=Path, help="Recheck existing benchmark data without copying or launching any transfer program")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("Choose a positive number of rounds")
+    if sum((args.automatic, args.tune, args.review, args.mixed_workers, bool(args.baseline))) > 1:
+        parser.error("Choose one benchmark mode")
     if args.audit_only:
         if args.tune:
             parser.error("Read-only audit supports comparison and automatic runs")
-        audit_only(args.audit_only, args.rounds, args.automatic)
+        audit_only(args.audit_only, args.rounds, args.automatic, args.mixed_workers, bool(args.baseline))
         raise SystemExit(0)
     destination = BASE / f"bench-{time.time_ns()}"
     print(destination.name, flush=True)
-    if args.automatic and args.tune:
-        parser.error("Choose one benchmark mode")
-    benchmark(destination, args.rounds, args.tune, args.automatic)
+    benchmark(destination, args.rounds, args.tune, args.automatic, args.review, args.mixed_workers,
+              args.baseline.resolve() if args.baseline else None)

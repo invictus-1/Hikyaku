@@ -1,5 +1,73 @@
 # Windows copy benchmark · Hikyaku 0.2 preview
 
+## Current comparison with conflict review
+
+[Interactive chart](compare.html) · [All 75 trials](review.jsonl) · [Method and limits](#method-and-limits)
+
+On 20 December 2026, Hikyaku at commit `97c793b` completed five runs per workload and mode with automatic conflict review enabled. These are release engine timings on one Windows 11 NVMe volume with 32 logical processors, Windows Explorer 10.0.26100.10248 and TeraCopy 4.0.0.11. Destinations were empty. This measures the scan for conflicts, without a dialog, replacement or move. The later interrupted-move fix and [hash scheduling experiment](#hash-scheduling-experiment) were developed after this comparison.
+
+| Median seconds | Hikyaku copy | Windows Shell | TeraCopy copy | Hikyaku verified | TeraCopy verified |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,200 small files | **0.839** | 5.281 | 1.974 | **2.007** | 2.539 |
+| 240 mixed files | **0.527** | 1.420 | 0.567 | 1.104 | **0.883** |
+| One 1 GiB file | **0.300** | 0.434 | 0.492 | **1.009** | 1.595 |
+
+BLAKE3 verification includes destination read-back. Hikyaku took 21% less time at the median on the small files and 36.7% less on the large file. TeraCopy led on the mixed set. Hikyaku took 25% longer there, and individual Hikyaku runs ranged from 0.761 to 1.577 seconds. On that set, Hikyaku won two of five paired rounds with verification and three of five without. The 40 ms copy-only lead is small relative to the variation.
+
+| Median verified cost | Hikyaku CPU seconds | TeraCopy CPU seconds | Hikyaku peak MiB | TeraCopy peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 2.516 | 2.625 | 9.3 | 53.8 |
+| Mixed | 1.797 | 1.031 | 13.3 | 52.2 |
+| Large | 2.938 | 1.656 | 33.5 | 51.9 |
+
+CPU seconds are the sum of kernel and user time across all threads of the measured process. Peak MiB is the process's peak working set. The harness reads both from the Windows process handle after exit. The Hikyaku and Windows Shell helpers exclude their desktop interfaces. The TeraCopy profile runs the full program. Other processes, external audits and system cache consumption are excluded from these resource measurements. Launch-to-exit timing is shown separately in the interactive chart.
+
+All 36,025 outputs passed byte-length, primary-stream SHA-256 and directory checks immediately after copying. A second read-only pass checked all 75 output trees and the sources against SHA-256 from a regenerated fixture stream. The drive and caches were shared with normal Windows activity. The comparison establishes neither performance on other systems nor a guarantee of persistence after restart.
+
+### Reproduce the current comparison
+
+Use the [prerequisites](#reproduce) below and a fresh output directory. Run these commands in the repository root. Replace the placeholder with the run folder printed by the harness.
+
+```powershell
+cargo build --release --locked --example bench
+python tools/compare.py --review --rounds 5
+python tools/compare.py --audit-only local/bench-XXXXXXXXXXXXXXXXXXX --rounds 5
+python tools/report.py local/bench-XXXXXXXXXXXXXXXXXXX/results.jsonl local/my-comparison.html
+```
+
+The report validates trial counts and modes, then writes a new standalone file. Its copy + SHA-256 view adds each trial's independent audit time before calculating the median. The release helper SHA-256 for this run was `4C6645C5FE207B090C0E5BF7C2084B624AA4A11E5FF91072B7EADA950CD69748`.
+
+## Mixed-workload worker sweep
+
+[36 rotation trials](mixed-workers.jsonl) used the same 240-file fixture, BLAKE3 verification, file flushes, conflict review and the original release helper. The six rounds place each worker count in every position once. All 8,640 outputs passed immediate verification and a separate regenerated-data audit.
+
+| File workers | Median seconds | Median CPU seconds | Peak working set, median MiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 1.938 | 1.023 | 8.7 |
+| 2 | 1.161 | 2.320 | 11.2 |
+| 4 | **1.069** | 2.078 | 13.4 |
+| 8 | 1.207 | 2.086 | 17.7 |
+| 16 | 1.373 | 1.984 | 26.3 |
+| 32 | 1.690 | 1.000 | 41.9 |
+
+Four workers had the best median and led three rounds. Two workers led twice and eight led once. The automatic verified NVMe setting stays at four on this evidence. Manual worker selection is still available. To reproduce the sweep, use `python tools/compare.py --mixed-workers --rounds 6`.
+
+## Hash scheduling experiment
+
+The [ten paired trials](mixed-pairs.jsonl) alternated which build ran first. Both used four file workers, BLAKE3 verification, conflict review, the same flushes and a fresh mixed-file destination. The candidate hashes files smaller than 32 MiB on their file worker when several workers are already running. Large files and single-worker automatic jobs keep the existing parallel path.
+
+| Median per mixed transfer | Prior build | Candidate | Candidate lower in |
+| --- | ---: | ---: | ---: |
+| Operation time | 1.059 s | 0.987 s | 5 of 10 pairs |
+| Process CPU time | 2.047 s | 0.906 s | 10 of 10 pairs |
+| Peak working set | 13.37 MiB | 11.93 MiB | 10 of 10 pairs |
+
+Median CPU time fell by 55.7% and median peak working set fell by 10.8%. The two builds split the elapsed-time wins equally. We kept the change for its CPU and memory savings. This test cannot establish a consistent speed improvement or a new ranking against TeraCopy. All 4,800 outputs passed the immediate and regenerated-data audits.
+
+The baseline was the same helper used in the three-way comparison. The candidate helper SHA-256 was `9EE852C248AC7F40A06FDDEC76F5DE001FE10ECF1D87E416C1FA1F28A0675531`. The candidate also included recovery changes outside the exercised empty-destination path. To repeat, preserve a trusted earlier helper in a separate directory, build the candidate and run `python tools/compare.py --baseline local/baseline-97c793b/bench.exe --rounds 10`. Add `--audit-only` followed by the run folder to repeat the check without executing either helper.
+
+## Earlier baseline
+
 **Historical results · distribution on hold.** These 75 runs used fresh destinations with Skip existing. They preceded the final automatic cut and conflict-dialog changes. The follow-up test of the automatic collision scan could not start because the Rust toolchain's Cargo executable was missing. Cargo has since been repaired. The [automatic copy follow-up](#automatic-copy-follow-up) measures the updated journal on Hikyaku alone. A separate conflict test later had a recovery file quarantined and the corresponding new destination was no longer present. Do not use this preview for important files.
 
 The test used one local NVMe volume, Windows 11 with Explorer 10.0.26100.10248, 32 available logical processors, and the installed TeraCopy executable with file version 4.0.0.11. The results cover this PC under normal caching. No other drive or network share was tested.

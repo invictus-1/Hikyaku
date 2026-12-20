@@ -19,6 +19,8 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 
 **Recheck** in Recovery reads destinations, retained move originals and previous versions with saved checksums from up to five recent verified jobs. It checks the primary data and named streams independently. Resume runs the same checks on completed entries before continuing an interrupted job. A failed check blocks the retry and identifies the affected path in the file report.
 
+If a move is interrupted after publishing the destination, Resume checks the recorded destination, recovery copy and any saved previous version. When all required checks pass and the original name is unoccupied, it can finish the journal without moving the file again. Ambiguous cases stay open for review.
+
 **Move keeps a recovery copy.** Each source file is renamed in its original folder only after its copy has been verified and published. This leaves the original folders and uses space on both drives. Read [how recovery works](docs/safety.md) before using Move.
 
 The three themes are Pine, Dusk and Snow. Choose one in Settings. Hikyaku remembers the theme for your Windows account.
@@ -54,7 +56,7 @@ Rust workers process files in parallel, largest first. Automatic mode checks the
 
 More workers can slow a single disk down. Try 1–2 for a mechanical disk or a busy share, then measure on your own hardware. The live graph tracks bytes processed, including read-back. The final speed is payload bytes divided by elapsed time.
 
-See the [75-run Windows Shell and TeraCopy comparison](docs/benchmark.md) for timings, the independent SHA-256 audit, variability and reproduction steps. The smaller [throughput smoke test](tests/files.rs) creates a 256 MiB test file and compares it byte for byte.
+In the [75-run Windows Shell and TeraCopy comparison](docs/benchmark.md), Hikyaku had the lowest copy-only median for each workload on one Windows 11 NVMe system. With BLAKE3 read-back, Hikyaku led on small files and the 1 GiB file. TeraCopy led on mixed files. Open the [offline comparison chart](docs/compare.html) in a browser to inspect all five trials per mode, CPU time and peak memory. The smaller [throughput smoke test](tests/files.rs) creates a 256 MiB test file and compares it byte for byte.
 
 ## Build on Windows
 

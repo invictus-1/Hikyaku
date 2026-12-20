@@ -539,14 +539,17 @@ fn dispatch(
                         };
                         let result = process(job, c, &mut e, &mut buf, parallel, &mut task)
                             .and_then(|_| {
-                                if task.journal.is_some()
-                                    && matches!(e.status.as_str(), "Verified" | "Moved")
-                                {
+                                if task.journal.is_some() && e.status == "Verified" {
                                     let proof = Proof {
                                         hash: e.hash.clone(),
                                         streams: std::mem::take(&mut task.streams),
                                     };
-                                    task.save(Event::Checked(*i, proof), false)
+                                    let record = if matches!(job.conflict, Conflict::Skip) {
+                                        Event::Checked(*i, proof)
+                                    } else {
+                                        Event::CopyChecked(*i, e.target.clone(), proof)
+                                    };
+                                    task.save(record, false)
                                 } else {
                                     task.save(Event::Finished(*i), false)
                                 }
@@ -861,22 +864,8 @@ fn process(
     let test = matches!(job.mode, Mode::Test);
     let alg = &job.algorithm;
     if let Some(s) = task.state() {
-        if let Some((dst, old)) = &s.published {
-            if dst.parent() != e.target.parent() {
-                return Err(issue("Invalid published path"));
-            }
-            let f = open(dst, false)?;
-            if f.metadata()?.len() != e.size {
-                return Err(issue("Published file has changed"));
-            }
-            e.target = dst.clone();
-            e.status = "Skipped".into();
-            e.detail = "Previously published. Review both locations before moving again.".into();
-            if let Some(old) = old {
-                e.detail
-                    .push_str(&format!(" Recovery path {}", old.display()))
-            }
-            return Ok(());
+        if s.published.is_some() {
+            return Err(issue("Previously published file requires review"));
         }
         if let Some(previous) = &s.previous {
             sibling(previous, &e.target, "-previous")?;
@@ -928,7 +917,11 @@ fn process(
             return Ok(());
         }
     }
-    let chunk = if parallel && e.size >= 32 << 20 && c.workers.load(Relaxed) == 1 {
+    // Small and medium files can hash concurrently across file workers.
+    // Avoid scheduling every 1 MiB block onto a second thread pool too.
+    let single_worker = c.workers.load(Relaxed) == 1;
+    let parallel = parallel && (single_worker || e.size >= 32 << 20);
+    let chunk = if parallel && e.size >= 32 << 20 && single_worker {
         8 << 20
     } else {
         (e.size.clamp(8192, 1 << 20) as usize).next_power_of_two()
@@ -1069,10 +1062,18 @@ fn process(
     e.status = if alg == "Off" { "Copied" } else { "Verified" }.into();
     if moving {
         let save = unique(&e.source, "moved");
-        task.save(
-            Event::Published(task.index, e.target.clone(), Some(save.clone())),
-            true,
-        )?;
+        if task.journal.is_some() {
+            // Flush the checksum, stream digests and both actual paths together
+            // before touching the source. A crash cannot leave a size-only proof.
+            let proof = Proof {
+                hash: e.hash.clone(),
+                streams: std::mem::take(&mut task.streams),
+            };
+            task.save(
+                Event::MoveReady(task.index, e.target.clone(), save.clone(), proof),
+                true,
+            )?;
+        }
         c.checkpoint()?;
         check_publication(&e.target, &out, e.size).map_err(|err| {
             c.cancel.store(true, Relaxed);
@@ -1085,10 +1086,12 @@ fn process(
         e.detail
             .push_str(&format!(" Original retained at {}", save.display()));
         e.status = "Moved".into();
-    } else if matches!(
-        job.conflict,
-        Conflict::Both | Conflict::Newer | Conflict::Replace
-    ) {
+    } else if alg == "Off"
+        && matches!(
+            job.conflict,
+            Conflict::Both | Conflict::Newer | Conflict::Replace
+        )
+    {
         task.save(Event::Published(task.index, e.target.clone(), None), false)?;
     }
     Ok(())

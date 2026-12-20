@@ -55,6 +55,31 @@ fn planned_checks<'a>(
         let Some(state) = journal.states.get(&i) else {
             continue;
         };
+        if !state.done
+            && let Some((dst, retained)) = &state.published
+        {
+            if state.proof.is_none() || retained.is_none() {
+                return Err(issue(format!(
+                    "Resume blocked. Publication has no completed verification record. Review {} and {}.",
+                    item.src.display(),
+                    dst.display()
+                )));
+            }
+            if !item.src.is_absolute() {
+                return Err(issue("Invalid source in the saved move"));
+            }
+            match fs::symlink_metadata(&item.src) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    return Err(issue(format!(
+                        "Resume blocked. A file still occupies the original path. Review {} and {}. No source was renamed.",
+                        item.src.display(),
+                        dst.display()
+                    )));
+                }
+            }
+        }
         let Some(proof) = &state.proof else { continue };
         let (dst, retained) = match &state.published {
             Some((path, retained)) => (path, retained.as_ref()),

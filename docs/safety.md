@@ -29,6 +29,14 @@ Completed files are never recopied by Resume. For unfinished files, Hikyaku chec
 
 Files below 1 MiB and partials containing named streams restart in new staging files. If the recorded previous version exists and the destination is absent, recovery first tries to restore the previous version. Ambiguous replacement states require review. Files that were published just before a crash can already be present even if the final journal update never reached disk. Keep both may produce duplicates. A damaged or truncated journal is unavailable for replay. Preserve the original files, partials and backups for manual inspection.
 
+## A move interrupted after publication
+
+Before renaming the source, Hikyaku flushes a journal entry containing the final destination, intended recovery name and verified checksums for the primary and named streams. If completion is interrupted at this point, Resume first checks whether the original path is still occupied. If it is, the job stays open. Inspect both locations and the retained paths before starting a separate transfer.
+
+When the original path is absent, Resume rechecks the destination and retained copy, plus any prior version with a saved digest. Missing files and digest mismatches stop the retry. If all checks pass, the report shows **Recovered**. Only a journal entry is added for that file. Earlier interrupted publication records that lack checksums require review. A crash before publication is recorded can still leave an ambiguous result.
+
+For a verified numbered copy the actual path and the checksum are now stored in one completion record. Older builds may reject these new journal records. Keep the matching build and job directory when investigating an interruption.
+
 ## Rechecking a completed transfer
 
 Choose **Recovery → Recheck** and review the recorded route. The window offers up to five recent completed jobs with saved checksums. The check opens the journal and files for reading only. A verified move produces separate results for the destination and the retained original. Keep both uses the final numbered name. Missing, unreadable or different files are reported individually.

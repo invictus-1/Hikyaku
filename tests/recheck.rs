@@ -87,6 +87,30 @@ fn copy_recheck_is_read_only_and_detects_stream_changes() {
     assert_eq!(fs::read(&job.sources[0]).unwrap(), b"first");
 }
 #[test]
+fn numbered_copy_rechecks_the_actual_published_name() {
+    let (jobs, mut job) = fixture();
+    job.conflict = Conflict::Both;
+    let existing = job.destination.join("sample.txt");
+    fs::File::create_new(&existing)
+        .unwrap()
+        .write_all(b"older")
+        .unwrap();
+    let c = Control::default();
+    run_saved(&job, &c, &jobs).unwrap();
+    assert_eq!(c.complete.load(Relaxed), 1);
+    let rows = history(&jobs).unwrap();
+    let Pending::Ready { id, .. } = &rows[0] else {
+        panic!("missing saved copy")
+    };
+    let check = Control::default();
+    recheck(&jobs, id, &check).unwrap();
+    assert_eq!(check.complete.load(Relaxed), 1);
+    let log = check.log.lock().unwrap();
+    assert_eq!(log[0].source.file_name().unwrap(), "sample (2).txt");
+    assert_eq!(fs::read(&log[0].source).unwrap(), b"first");
+    assert_eq!(fs::read(existing).unwrap(), b"older");
+}
+#[test]
 fn resume_stops_before_writing_when_a_completed_copy_changes() {
     use std::os::windows::fs::OpenOptionsExt;
     let (jobs, mut job) = fixture();
