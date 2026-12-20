@@ -1,5 +1,7 @@
 # File safety in the preview
 
+**Open investigation.** An endpoint protection notification identified one quarantined recovery file after a disposable replacement test. On subsequent inspection only the previous version remained in that case. A successful read-back applies at the time it runs. Another program can quarantine or remove files afterward, and a recovery copy on the same machine is vulnerable to the same event. Testing and distribution are paused pending investigation.
+
 ## Where the data goes
 
 - During a copy, Hikyaku creates a new file in the destination with a name ending in `-partial`. A successful transfer renames this file to the final name. A canceled or failed transfer may leave a partial file. Treat it as incomplete.
@@ -15,7 +17,15 @@ Designed for ordinary local files. The scanner rejects reparse points, offline f
 
 Creation and modification times, the read-only flag, ordinary directory structure, empty folders and supported named data streams are handled. Verification of named streams is separate from the displayed primary stream digest. Test mode reads the primary stream only. Hikyaku does not replicate security descriptors, ownership, all attributes, compression, sparse allocation or hard link relationships. New files inherit destination permissions. Use an appropriate destination for private files.
 
-The source tree is scanned before transfer. There is no snapshot, persistent queue, restart journal, automatic retry, or whole-batch rollback. Avoid mutable directory trees, hostile shared destinations and concurrent renames. File-level locks do not protect all filesystem aliases or prevent another process changing a file after it is closed.
+The source tree is scanned before transfer. There is no filesystem snapshot, persistent queue, unattended retry or whole-batch rollback. Avoid mutable directory trees, hostile shared destinations and concurrent renames. File-level locks do not protect all filesystem aliases or prevent another process changing a file after it is closed.
+
+## Restarting an interrupted job
+
+Copy and Move save an append-only plan and progress records in `%LOCALAPPDATA%\Hikyaku\Jobs`. These records contain file paths and sizes, including for completed jobs. They stay local and are retained. Do not share them without reviewing their contents. Checksums detect damaged records. They cannot authenticate records altered by someone who controls the account.
+
+Open **Recovery** from the transfer screen and review the saved route and policy. Nothing is replayed automatically. Completed records are omitted from the retry. Hikyaku checks source length and modification time, checks the identity and link count of a saved partial, then compares the full saved prefix before appending. The final staged copy gets a full read-back. A copy originally started with verification off uses BLAKE3 on resume.
+
+Files below 1 MiB and partials containing named streams restart in new staging files. If the recorded previous version exists and the destination is absent, recovery first tries to restore the previous version. Ambiguous replacement states require review. Files that were published just before a crash can already be present even if the final journal update never reached disk. Keep both may produce duplicates. A damaged or truncated journal is unavailable for replay. Preserve the original files, partials and backups for manual inspection.
 
 ## Testing before broader deployment
 

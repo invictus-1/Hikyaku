@@ -19,6 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::*};
+#[path = "journal.rs"]
+mod journal;
+use journal::{Event, Journal, State};
+pub use journal::{Pending, pending, resume};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +37,8 @@ pub enum Conflict {
     Skip,
     Both,
     Newer,
+    Ask,
+    Replace,
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Job {
@@ -64,6 +70,7 @@ pub struct Control {
     pub count: AtomicUsize,
     pub bytes: AtomicU64,
     pub checked: AtomicU64,
+    pub reused: AtomicU64,
     pub workers: AtomicUsize,
     pub complete: AtomicUsize,
     pub failed: AtomicUsize,
@@ -102,6 +109,7 @@ fn wide(p: &Path) -> Vec<u16> {
 }
 unsafe extern "C" {
     fn publish(file: *mut std::ffi::c_void, path: *const u16) -> u32;
+    fn disk_kind(path: *const u16) -> i32;
 }
 fn rename(f: &File, p: &Path) -> io::Result<()> {
     let r = unsafe { publish(f.as_raw_handle(), wide(p).as_ptr()) };
@@ -226,10 +234,14 @@ fn numbered(p: &Path, n: usize) -> PathBuf {
 fn normalized(path: &Path) -> String {
     path.to_string_lossy().to_uppercase()
 }
+#[derive(Clone, Serialize, Deserialize)]
 struct Item {
     src: PathBuf,
     dst: PathBuf,
     len: u64,
+    modified: u64,
+    #[serde(default)]
+    approved: Option<(u64, u64)>,
 }
 struct Plan<'a> {
     job: &'a Job,
@@ -283,6 +295,8 @@ impl Plan<'_> {
                     src,
                     dst,
                     len: m.len(),
+                    modified: m.last_write_time(),
+                    approved: None,
                 });
             } else {
                 return Err(issue("Unsupported source"));
@@ -292,6 +306,33 @@ impl Plan<'_> {
     }
 }
 pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
+    prepare(job, c, None, None)
+}
+pub fn run_saved(job: &Job, c: &Control, dir: &Path) -> io::Result<Duration> {
+    prepare(job, c, Some(dir), None)
+}
+#[derive(Serialize)]
+pub struct Collision {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub incoming: u64,
+    pub existing: u64,
+}
+type Resolver<'a> = dyn Fn(&[Collision]) -> io::Result<Conflict> + 'a;
+pub fn run_interactive(
+    job: &Job,
+    c: &Control,
+    dir: &Path,
+    resolve: &Resolver<'_>,
+) -> io::Result<Duration> {
+    prepare(job, c, Some(dir), Some(resolve))
+}
+fn prepare(
+    job: &Job,
+    c: &Control,
+    dir: Option<&Path>,
+    resolve: Option<&Resolver<'_>>,
+) -> io::Result<Duration> {
     let started = Instant::now();
     let test = matches!(job.mode, Mode::Test);
     if job.sources.is_empty() {
@@ -338,7 +379,8 @@ pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
         if !test
             && (below(&normalized(&target), &lower)
                 || normalized(&target.join(name)) == lower
-                    && !matches!(job.conflict, Conflict::Both))
+                    && !(matches!(job.conflict, Conflict::Both | Conflict::Ask)
+                        && matches!(job.mode, Mode::Copy)))
         {
             return Err(issue(
                 "Choose a destination outside the source or keep both for a duplicate file",
@@ -369,23 +411,115 @@ pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
     }
     plan.items
         .sort_unstable_by_key(|i| std::cmp::Reverse(i.len));
-    let available = thread::available_parallelism().map_or(1, usize::from);
-    let workers = if job.workers == 0 {
-        available
-    } else {
-        job.workers
+    let mut resolved = job.clone();
+    if matches!(job.conflict, Conflict::Replace) {
+        return Err(issue("Replacement requires conflict review"));
     }
-    .min(plan.items.len());
+    if !test && matches!(job.conflict, Conflict::Ask) {
+        let mut collisions = vec![];
+        for item in &mut plan.items {
+            c.checkpoint()?;
+            let existing = match fs::symlink_metadata(&item.dst) {
+                Ok(m) => m,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            plain(&existing)?;
+            if !existing.is_file() {
+                return Err(issue("A folder occupies the destination"));
+            }
+            item.approved = Some((existing.len(), existing.last_write_time()));
+            collisions.push(Collision {
+                source: item.src.clone(),
+                target: item.dst.clone(),
+                incoming: item.len,
+                existing: existing.len(),
+            });
+        }
+        resolved.conflict = if collisions.is_empty() {
+            Conflict::Skip
+        } else {
+            c.phase(&target, "Waiting for a choice");
+            resolve.ok_or_else(|| issue("Conflict review required"))?(&collisions)?
+        };
+        if matches!(resolved.conflict, Conflict::Ask) {
+            return Err(issue("Stopped"));
+        }
+        if matches!(resolved.conflict, Conflict::Replace | Conflict::Newer)
+            && collisions.iter().any(|v| v.source == v.target)
+        {
+            return Err(issue("A file cannot replace itself. Choose Keep both."));
+        }
+    }
+    let job = &resolved;
+    let journal = if !test && !plan.items.is_empty() {
+        dir.map(|d| Journal::start(d, job, &plan.items, &target))
+            .transpose()?
+    } else {
+        None
+    };
+    let items: Vec<_> = plan.items.into_iter().enumerate().collect();
+    dispatch(job, c, &items, journal.as_ref())?;
+    Ok(started.elapsed())
+}
+
+fn tuned(kind: i32, verified: bool, available: usize) -> usize {
+    let target = match kind {
+        3 => 1,     // seek penalty
+        1 | 2 => 2, // remote or removable
+        4 | 5 if !verified => available,
+        5 => 4,
+        4 => 3,
+        _ => 2,
+    };
+    target.min(available)
+}
+#[test]
+fn storage_policy() {
+    assert_eq!(tuned(1, true, 32), 2);
+    assert_eq!(tuned(3, true, 32), 1);
+    assert_eq!(tuned(5, true, 32), 4);
+    assert_eq!(tuned(5, false, 128), 128);
+    assert_eq!(tuned(5, true, 2), 2);
+}
+fn dispatch(
+    job: &Job,
+    c: &Control,
+    items: &[(usize, Item)],
+    journal: Option<&Journal>,
+) -> io::Result<()> {
+    let available = thread::available_parallelism().map_or(1, usize::from);
+    let workers = if job.workers != 0 {
+        job.workers
+    } else {
+        let mut n = available;
+        if !matches!(job.mode, Mode::Test) {
+            n = tuned(
+                unsafe { disk_kind(wide(&job.destination).as_ptr()) },
+                job.algorithm != "Off",
+                available,
+            );
+        }
+        let mut seen = HashSet::new();
+        for p in &job.sources {
+            if seen.insert(p.components().next()) {
+                let drive = unsafe { disk_kind(wide(p).as_ptr()) };
+                n = n.min(tuned(drive, job.algorithm != "Off", available));
+            }
+        }
+        n
+    }
+    .min(items.len());
     c.workers.store(workers, Relaxed);
     let next = AtomicUsize::new(0);
     let parallel = workers < available && job.workers != 1;
     thread::scope(|scope| {
-        for _ in 0..workers {
+        for launched in 0..workers {
             if thread::Builder::new()
                 .spawn_scoped(scope, || {
                     let mut buf = Vec::new();
                     while c.checkpoint().is_ok() {
-                        let Some(item) = plan.items.get(next.fetch_add(1, Relaxed)) else {
+                        let Some((i, item)) = items.get(next.fetch_add(1, Relaxed)) else {
                             break;
                         };
                         let mut e = Entry {
@@ -396,7 +530,15 @@ pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
                             hash: String::new(),
                             detail: String::new(),
                         };
-                        if let Err(err) = process(job, c, &mut e, &mut buf, parallel) {
+                        let task = Task {
+                            index: *i,
+                            modified: item.modified,
+                            approved: item.approved,
+                            journal,
+                        };
+                        let result = process(job, c, &mut e, &mut buf, parallel, &task)
+                            .and_then(|_| task.save(Event::Finished(*i), false));
+                        if let Err(err) = result {
                             e.status = "Failed".into();
                             e.detail = format!("{err} {}", e.detail);
                         }
@@ -405,7 +547,8 @@ pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
                 })
                 .is_err()
             {
-                if next.load(Relaxed) == 0 {
+                c.workers.store(launched, Relaxed);
+                if launched == 0 {
                     return Err(issue("Windows could not start a worker"));
                 }
                 break;
@@ -414,7 +557,12 @@ pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
         Ok::<_, io::Error>(())
     })?;
     c.checkpoint()?;
-    Ok(started.elapsed())
+    if c.failed.load(Relaxed) == 0
+        && let Some(j) = journal
+    {
+        j.record(Event::Closed, true)?
+    }
+    Ok(())
 }
 
 fn pump(
@@ -426,6 +574,9 @@ fn pump(
     counter: Option<&AtomicU64>,
     parallel: bool,
 ) -> io::Result<String> {
+    if parallel && buf.len() >= 8 << 20 && counter.is_some() && (alg == "BLAKE3" || alg == "Off") {
+        return pipeline(input, output, buf.len(), alg, c, counter.unwrap());
+    }
     let mut digest = (alg != "Off").then(|| hasher(alg, parallel));
     loop {
         c.checkpoint()?;
@@ -445,6 +596,59 @@ fn pump(
     }
     Ok(digest.map_or_else(String::new, |h| h.finish()))
 }
+
+// Keep reads in flight while the previous block is hashed and written.
+// The fixed pool provides back-pressure even on slow or disconnected targets.
+fn pipeline(
+    src: &mut File,
+    mut dst: Option<&mut File>,
+    chunk: usize,
+    alg: &str,
+    c: &Control,
+    count: &AtomicU64,
+) -> io::Result<String> {
+    use std::sync::mpsc::sync_channel;
+    let mut digest = (alg != "Off").then(|| hasher(alg, true));
+    thread::scope(|scope| {
+        let (recycle, pool) = sync_channel(2);
+        let (send, recv) = sync_channel(1);
+        for _ in 0..2 {
+            recycle.send(vec![0u8; chunk]).unwrap();
+        }
+        let reader = thread::Builder::new().spawn_scoped(scope, move || -> io::Result<()> {
+            while let Ok(mut block) = pool.recv() {
+                c.checkpoint()?;
+                let n = src.read(&mut block)?;
+                if n == 0 || send.send((block, n)).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+        let result = (|| -> io::Result<()> {
+            for (block, n) in recv.iter() {
+                c.checkpoint()?;
+                if let Some(h) = digest.as_mut() {
+                    h.update(&block[..n])
+                }
+                if let Some(out) = dst.as_mut() {
+                    out.write_all(&block[..n])?
+                }
+                count.fetch_add(n as u64, Relaxed);
+                let _ = recycle.send(block);
+            }
+            Ok(())
+        })();
+        drop(recv);
+        drop(recycle);
+        let read = reader
+            .join()
+            .map_err(|_| issue("Read worker interrupted"))?;
+        result?;
+        read?;
+        Ok(digest.map_or_else(String::new, |h| h.finish()))
+    })
+}
 fn compare(a: &str, b: &str) -> io::Result<()> {
     if !a.eq_ignore_ascii_case(b) {
         return Err(issue(format!("Checksum mismatch. Expected {a}, read {b}")));
@@ -460,20 +664,176 @@ fn create(p: &Path) -> io::Result<File> {
         .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
         .open(p)
 }
+struct Task<'a> {
+    index: usize,
+    modified: u64,
+    approved: Option<(u64, u64)>,
+    journal: Option<&'a Journal>,
+}
+impl Task<'_> {
+    fn state(&self) -> Option<&State> {
+        self.journal?.states.get(&self.index)
+    }
+    fn save(&self, event: Event, durable: bool) -> io::Result<()> {
+        if let Some(j) = self.journal {
+            j.record(event, durable)?
+        }
+        Ok(())
+    }
+}
+fn identity(file: &File) -> io::Result<(u64, u32)> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    checked_identity(info)
+}
+fn checked_identity(info: BY_HANDLE_FILE_INFORMATION) -> io::Result<(u64, u32)> {
+    if info.nNumberOfLinks != 1 {
+        return Err(issue("Partial file has multiple hard links"));
+    }
+    Ok((
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+        info.dwVolumeSerialNumber,
+    ))
+}
+#[test]
+fn require_exclusive_partial() {
+    let mut info = BY_HANDLE_FILE_INFORMATION {
+        nNumberOfLinks: 2,
+        ..Default::default()
+    };
+    assert!(checked_identity(info).is_err());
+    info.nNumberOfLinks = 1;
+    assert!(checked_identity(info).is_ok());
+}
+fn sibling(path: &Path, original: &Path, tag: &str) -> io::Result<()> {
+    if path.parent() != original.parent()
+        || path == original
+        || !path.to_string_lossy().ends_with(tag)
+    {
+        return Err(issue("Invalid recovery file path"));
+    }
+    Ok(())
+}
+fn stage(task: &Task, e: &Entry) -> io::Result<(PathBuf, File, u64)> {
+    if let Some((p, id, volume)) = task.state().and_then(|s| s.partial.as_ref()) {
+        sibling(p, &e.target, "-partial")?;
+        if p.try_exists()? {
+            let f = OpenOptions::new()
+                .access_mode(0xC0000000 | DELETE)
+                .write(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
+                .open(p)?;
+            let meta = f.metadata()?;
+            plain(&meta)?;
+            if identity(&f)? != (*id, *volume) || meta.len() > e.size {
+                return Err(issue(
+                    "The partial file changed identity or grew unexpectedly",
+                ));
+            }
+            if streams(p)?.is_empty() {
+                return Ok((p.clone(), f, meta.len()));
+            }
+            // An interrupted named stream must not be trusted or overwritten.
+        }
+    }
+    let p = unique(&e.target, "partial");
+    let f = create(&p)?;
+    if task.journal.is_some() && e.size >= 1 << 20 {
+        let (id, volume) = identity(&f)?;
+        task.save(Event::Partial(task.index, p.clone(), id, volume), true)?;
+    }
+    Ok((p, f, 0))
+}
+
+fn resume_data(
+    src: &mut File,
+    out: &mut File,
+    buf: &mut [u8],
+    length: u64,
+    alg: &str,
+    c: &Control,
+    parallel: bool,
+) -> io::Result<String> {
+    let mut remaining = length;
+    let mut temp = vec![0; buf.len()];
+    let mut hash = hasher(alg, parallel);
+    while remaining > 0 {
+        c.checkpoint()?;
+        let n = remaining.min(buf.len() as u64) as usize;
+        src.read_exact(&mut buf[..n])?;
+        out.read_exact(&mut temp[..n])?;
+        if buf[..n] != temp[..n] {
+            return Err(issue(
+                "Saved bytes differ from source. Partial left untouched.",
+            ));
+        }
+        hash.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    c.reused.fetch_add(length, Relaxed);
+    c.bytes.fetch_add(length, Relaxed);
+    loop {
+        c.checkpoint()?;
+        let n = src.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        c.bytes.fetch_add(n as u64, Relaxed);
+    }
+    Ok(hash.finish())
+}
 fn process(
     job: &Job,
     c: &Control,
     e: &mut Entry,
     buf: &mut Vec<u8>,
     parallel: bool,
+    task: &Task,
 ) -> io::Result<()> {
     let moving = matches!(job.mode, Mode::Move);
     let test = matches!(job.mode, Mode::Test);
     let alg = &job.algorithm;
+    if let Some(s) = task.state() {
+        if let Some((dst, old)) = &s.published {
+            if dst.parent() != e.target.parent() {
+                return Err(issue("Invalid published path"));
+            }
+            let f = open(dst, false)?;
+            if f.metadata()?.len() != e.size {
+                return Err(issue("Published file has changed"));
+            }
+            e.target = dst.clone();
+            e.status = "Skipped".into();
+            e.detail = "Previously published. Review both locations before moving again.".into();
+            if let Some(old) = old {
+                e.detail
+                    .push_str(&format!(" Recovery path {}", old.display()))
+            }
+            return Ok(());
+        }
+        if let Some(previous) = &s.previous {
+            sibling(previous, &e.target, "-previous")?;
+            if previous.try_exists()? {
+                if e.target.try_exists()? {
+                    return Err(issue(format!(
+                        "Replacement may have completed. Review {}",
+                        previous.display()
+                    )));
+                }
+                let backup = open(previous, true)?;
+                rename(&backup, &e.target)?;
+            }
+        }
+    }
     let mut src = open(&e.source, moving)?;
     let m = src.metadata()?;
-    if m.len() != e.size {
-        return Err(issue("Size changed during scan"));
+    if m.len() != e.size || m.last_write_time() != task.modified {
+        return Err(issue("Source size or modification time changed since scan"));
     }
     if !test && e.target.try_exists()? {
         let other = fs::symlink_metadata(&e.target)?;
@@ -489,10 +849,10 @@ fn process(
             return Ok(());
         }
     }
-    let chunk = if parallel && e.size >= 16 << 20 {
+    let chunk = if parallel && e.size >= 32 << 20 && c.workers.load(Relaxed) == 1 {
         8 << 20
     } else {
-        1 << 20
+        (e.size.clamp(8192, 1 << 20) as usize).next_power_of_two()
     };
     if buf.len() < chunk {
         buf.try_reserve_exact(chunk - buf.len())
@@ -512,18 +872,22 @@ fn process(
         }
         return Ok(());
     }
-    let part = unique(&e.target, "partial");
-    let mut out = create(&part)?;
+    let (part, mut out, reused) = stage(task, e)?;
     e.detail = format!("Unpublished file retained at {}", part.display());
-    e.hash = pump(
-        &mut src,
-        Some(&mut out),
-        buf,
-        alg,
-        c,
-        Some(&c.bytes),
-        parallel,
-    )?;
+    e.hash = if reused > 0 {
+        c.phase(&e.source, "Checking saved bytes");
+        resume_data(&mut src, &mut out, buf, reused, alg, c, parallel)?
+    } else {
+        pump(
+            &mut src,
+            Some(&mut out),
+            buf,
+            alg,
+            c,
+            Some(&c.bytes),
+            parallel,
+        )?
+    };
     if out.metadata()?.len() != e.size {
         return Err(issue("Length mismatch"));
     }
@@ -569,12 +933,21 @@ fn process(
     }
     c.checkpoint()?;
     let mut backup = None;
-    if matches!(job.conflict, Conflict::Newer) && e.target.try_exists()? {
+    if matches!(job.conflict, Conflict::Newer | Conflict::Replace) && e.target.try_exists()? {
         let old = open(&e.target, true)?;
-        if old.metadata()?.modified()? >= m.modified()? {
+        let meta = old.metadata()?;
+        if matches!(job.conflict, Conflict::Replace)
+            && task.approved != Some((meta.len(), meta.last_write_time()))
+        {
+            return Err(issue(
+                "Destination changed after review. Existing file kept.",
+            ));
+        }
+        if matches!(job.conflict, Conflict::Newer) && meta.modified()? >= m.modified()? {
             return Err(issue("Destination changed during transfer"));
         }
         let save = unique(&e.target, "previous");
+        task.save(Event::Swap(task.index, save.clone()), true)?;
         rename(&old, &save)?;
         backup = Some((old, save));
     }
@@ -606,13 +979,22 @@ fn process(
     });
     e.status = if alg == "Off" { "Copied" } else { "Verified" }.into();
     if moving {
-        c.checkpoint()?;
         let save = unique(&e.source, "moved");
+        task.save(
+            Event::Published(task.index, e.target.clone(), Some(save.clone())),
+            true,
+        )?;
+        c.checkpoint()?;
         rename(&src, &save)
             .map_err(|err| issue(format!("Copy verified. Source left in place. {err}")))?;
         e.detail
             .push_str(&format!(" Original retained at {}", save.display()));
         e.status = "Moved".into();
+    } else if matches!(
+        job.conflict,
+        Conflict::Both | Conflict::Newer | Conflict::Replace
+    ) {
+        task.save(Event::Published(task.index, e.target.clone(), None), false)?;
     }
     Ok(())
 }

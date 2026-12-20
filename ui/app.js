@@ -84,7 +84,13 @@ function theme(t) {
     .forEach((el) => el.classList.toggle("active", el.dataset.theme === t));
 }
 by("gear").onclick = () => by("settings").showModal();
-by("shell").onchange = (e) => send("shell", { on: e.target.checked });
+by("shell").onchange = (e) => {
+  const setting = e.target.value;
+  text("shellHelp", setting === "auto"
+    ? "Copies and cuts start automatically. Moves retain originals under recovery names. You choose how to handle conflicts. Resets on exit."
+    : "Applies to supported folders while Hikyaku is open or minimized. Resets on exit.");
+  send("shell", { on: setting !== "off", auto: setting === "auto" });
+};
 document.querySelectorAll("[data-theme]").forEach(
   (el) =>
     (el.onclick = () => {
@@ -215,7 +221,7 @@ function confirmAction(q, why, fn) {
     fn();
   };
 }
-function startJob() {
+function startJob(resume = null,automatic = false) {
   if (!sources.length) return toast("Add files or folders first.");
   if (mode !== "test" && !destination) return pick("destination");
   const workers = Number(by("workers").value);
@@ -249,11 +255,12 @@ function startJob() {
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
-    send("start", { job });
+    send("start", { job, resume });
     poll();
     timer = setInterval(poll, 180);
   };
-  if (mode === "move" || (mode === "copy" && job.conflict === "newer"))
+  if (resume || (automatic && job.conflict==="ask" && job.algorithm==="BLAKE3")) begin();
+  else if (mode === "move" || (mode === "copy" && job.conflict === "newer"))
     confirmAction(
       mode === "move" ? "Move with recovery?" : "Replace older files?",
       (mode === "move"
@@ -268,7 +275,48 @@ function startJob() {
     );
   else begin();
 }
-by("go").onclick = startJob;
+by("go").onclick = () => startJob();
+function recovery(rows) {
+  const list = by("joblist");
+  list.replaceChildren();
+  if (!rows.length) list.textContent = "No unfinished jobs.";
+  for (const {id,job,files,completed,problem} of rows) {
+    const card = document.createElement("div");
+    card.className = "item";
+    if (problem) {
+      card.textContent = "Unavailable · " + id + " · " + problem;
+      list.append(card);
+      continue;
+    }
+    const button = document.createElement("button");
+    button.textContent = "Resume";
+    const info = document.createElement("b");
+    const algorithm = job.algorithm === "Off" ? "BLAKE3" : job.algorithm;
+    info.textContent = [job.mode === "move" ? "Move" : "Copy", algorithm, completed + " / " + files + " finished"].join(" · ");
+    const route = document.createElement("div");
+    route.className = "sub";
+    route.textContent = clean(job.sources[0]) + (job.sources.length > 1 ? " + " + (job.sources.length-1) : "") + " → " + clean(job.destination);
+    card.append(button,info,route);
+    button.onclick = () => {
+      by("jobs").close();
+      const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older and retain backups",replace:"Replace previously approved files and keep backups"}[job.conflict];
+      confirmAction("Resume " + job.mode + "?", route.textContent + "\n\n" + policy + " · " + algorithm +
+        (job.mode==="move" ? "\nVerified sources are renamed to recovery copies." : "") +
+        "\nOnly unfinished items in the recorded plan will run.", () => {
+          sources = job.sources;
+          destination = job.destination;
+          mode = job.mode;
+          by("workers").value = job.workers;
+          by("conflict").value = job.conflict;
+          by("algorithm").value = algorithm;
+          render();
+          startJob(id);
+        });
+    };
+    list.append(card);
+  }
+  if (!by("jobs").open) by("jobs").showModal();
+}
 function poll() {
   send("stats", { offset: report.length, rows: report.length < Math.max(500, limit) });
 }
@@ -286,7 +334,7 @@ by("pause").onclick = () => {
 by("cancel").onclick = () =>
   confirmAction(
     "Stop transfer?",
-    "Completed files stay in place. Unfinished copies keep a separate partial name.",
+    "Completed files stay in place. Resume unfinished copies from Recovery after starting a new transfer.",
     () => {
       send("cancel");
       by("cancel").disabled = true;
@@ -301,7 +349,7 @@ by("again").onclick = () => {
   sources = [];
   by("expected").value = "";
   mode = "copy";
-  by("conflict").value = "skip";
+  by("conflict").value = "ask";
   text("headline", "New transfer");
   render();
 };
@@ -393,7 +441,7 @@ function update(s) {
       ? report.find((r) => r.status === "Failed")?.detail || "See file report"
       : clean(s.phase[0]),
   );
-  text("summary", by("algorithm").value + "  ·  " + s.workers + " workers");
+  text("summary", by("algorithm").value + "  ·  " + s.workers + " workers" + (s.reused ? "  ·  " + size(s.reused) + " reused" : ""));
   if (finished && report.length < s.size && report.length < Math.max(500, limit) && s.rows.length)
     poll();
   if (by("details").open && s.rows.length) details(false);
@@ -407,8 +455,14 @@ by("windows").onclick = () => dismiss("explorer");
 by("dismiss").onclick = () => dismiss("dismiss");
 by("chooser").oncancel = () => dismiss("dismiss");
 function choose(policy) {
+  send("accept", { policy });
+}
+function accepted(policy,valid) {
   const p = pending;
-  dismiss("dismiss");
+  if (!p) return;
+  if (by("chooser").open) by("chooser").close();
+  pending = null;
+  if (!valid) return toast("Clipboard or Explorer folder changed. Paste again.");
   if (finished) by("again").click();
   sources = p.paste;
   destination = p.dest;
@@ -416,23 +470,60 @@ function choose(policy) {
   by("conflict").value = policy;
   by("algorithm").value = "BLAKE3";
   render();
-  startJob();
+  startJob(null, Boolean(p.auto && policy==="ask" && by("shell").value==="auto"));
 }
-by("choose").onclick = () => choose("skip");
+by("choose").onclick = () => choose("ask");
 by("older").onclick = () => choose("newer");
+function resolveConflict(choice) {
+  by("conflicts").close();
+  send("resolve",{choice});
+}
+document.querySelectorAll("[data-choice]").forEach(el=>el.onclick=()=>resolveConflict(el.dataset.choice));
+by("conflicts").oncancel = (event) => {event.preventDefault();resolveConflict("cancel")};
+function showConflicts(rows,moving) {
+  text("duplicates", rows.length===1?"A file already exists":rows.length+" files already exist");
+  const same = rows.some(r=>r.source===r.target);
+  document.querySelector('[data-choice="replace"]').hidden=same;
+  text("collisionInfo","Choose for all listed files. Keep both numbers the incoming copy. " +
+    (same?"A file cannot replace itself.":"Replace retains the old version beside the new one.")+
+    (moving?" Skipped sources stay in place.":""));
+  const list=by("duplicatesList");
+  list.replaceChildren();
+  for(const r of rows){
+    const card=document.createElement("div");
+    card.className="item";
+    const name=document.createElement("b");
+    name.textContent=clean(r.target);
+    const info=document.createElement("div");
+    info.className="sub";
+    info.textContent="Existing "+size(r.existing)+" · Incoming "+size(r.incoming)+" from "+clean(r.source);
+    card.append(name,info);
+    list.append(card);
+  }
+  by("conflicts").showModal();
+}
 window.receive = (v) => {
   if (v.init) {
     for (const name of [...v.init, "Off"]) by("algorithm").add(new Option(name, name));
     theme(v.theme);
     text(
       "cpu",
-      "0 uses up to " +
+      "0 tunes concurrency to storage and workload across " +
         v.cores +
-        " logical processors. Set a worker count for parallel files. Each worker uses memory.",
+        " logical processors. Set a positive number to override.",
     );
     add(v.args);
-  } else if (v.paste) {
+  } else if (v.collisions) showConflicts(v.collisions,v.moving);
+  else if ("accepted" in v) accepted(v.policy,v.accepted);
+  else if (v.jobs) recovery(v.jobs);
+  else if (v.paste) {
     pending = v;
+    if (v.auto && by("shell").value === "auto" &&
+        !running && (finished || !sources.length) && !document.querySelector("dialog[open]")) {
+      choose("ask");
+      return;
+    }
+    pending.auto=false;
     text(
       "route",
       v.paste[0] + (v.paste.length > 1 ? " + " + (v.paste.length - 1) + " more" : "") + "\n→ " + v.dest,

@@ -13,6 +13,59 @@ use windows_sys::Win32::{
     System::{DataExchange::*, Memory::*},
     UI::{Input::KeyboardAndMouse::*, Shell::DragQueryFileW, WindowsAndMessaging::*},
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // An in-memory DROPFILES payload exercises the same Windows parser as a
+    // real Explorer multi-selection, without replacing the desktop clipboard.
+    fn selection(paths: &[&str]) -> Option<Vec<PathBuf>> {
+        let mut payload: Vec<u16> = vec![0; 10];
+        payload[0] = 20;
+        payload[8] = 1;
+        for p in paths {
+            payload.extend(p.encode_utf16().chain([0]));
+        }
+        payload.extend([0, 0]);
+        unsafe {
+            let h = GlobalAlloc(GMEM_MOVEABLE, payload.len() * 2);
+            assert!(!h.is_null());
+            let ptr = GlobalLock(h);
+            assert!(!ptr.is_null());
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr.cast(), payload.len());
+            GlobalUnlock(h);
+            let paths = drop_paths(h);
+            windows_sys::Win32::Foundation::GlobalFree(h);
+            paths
+        }
+    }
+    #[test]
+    fn explorer_selection() {
+        let paths = [
+            r"D:\Test folder\飛脚.txt",
+            r"\\share\test\資料",
+            r"C:\data\space here.bin",
+        ];
+        assert_eq!(selection(&paths).unwrap(), paths.map(PathBuf::from));
+        assert!(selection(&["relative.txt"]).is_none());
+        assert!(selection(&[]).is_none());
+    }
+    #[test]
+    fn reject_stale_selection() {
+        let p = Paste {
+            files: vec!["C:\\a".into()],
+            target: "D:\\out".into(),
+            cut: true,
+            copy: false,
+            hwnd: 0,
+            seq: 8,
+        };
+        assert!(matches_view(&p, Some(&p.target), 8));
+        assert!(!matches_view(&p, Some(&p.target), 9));
+        assert!(!matches_view(&p, None, 8));
+        assert!(!matches_view(&p, Some(&PathBuf::from("D:\\other tab")), 8));
+    }
+}
 unsafe extern "C" {
     fn explorer_focus() -> HWND;
     fn explorer_path(hwnd: HWND, p: *mut u16) -> bool;
@@ -24,6 +77,7 @@ pub struct Paste {
     pub files: Vec<PathBuf>,
     pub target: PathBuf,
     pub cut: bool,
+    pub copy: bool,
     hwnd: usize,
     seq: u32,
 }
@@ -42,40 +96,58 @@ pub fn clipboard() -> Option<Paste> {
             }
         }
         let _guard = Close;
-        let seq = GetClipboardSequenceNumber();
         let h = GetClipboardData(15);
         if h.is_null() {
             return None;
         }
-        let mut files = vec![];
-        for i in 0..DragQueryFileW(h, u32::MAX, null_mut(), 0) {
-            let mut b = vec![0; DragQueryFileW(h, i, null_mut(), 0) as usize + 1];
-            if DragQueryFileW(h, i, b.as_mut_ptr(), b.len() as u32) == 0 {
-                return None;
-            }
-            files.push(PathBuf::from(String::from_utf16(&b[..b.len() - 1]).ok()?))
-        }
+        let files = drop_paths(h)?;
         let name = "Preferred DropEffect\0".encode_utf16().collect::<Vec<_>>();
         let effect = GetClipboardData(RegisterClipboardFormatW(name.as_ptr()));
-        let mut cut = false;
+        let mut flags = 0;
         if !effect.is_null() && GlobalSize(effect) >= 4 {
             let ptr = GlobalLock(effect);
             if !ptr.is_null() {
-                cut = ptr.cast::<u32>().read_unaligned() == 2;
+                flags = ptr.cast::<u32>().read_unaligned();
                 GlobalUnlock(effect);
             }
         }
-        if files.is_empty() {
-            return None;
-        }
+        let seq = GetClipboardSequenceNumber();
         Some(Paste {
             files,
             target: PathBuf::new(),
-            cut,
+            cut: flags == 2,
+            copy: matches!(flags, 1 | 5),
             hwnd: 0,
             seq,
         })
     }
+}
+unsafe fn drop_paths(h: *mut std::ffi::c_void) -> Option<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for i in 0..unsafe { DragQueryFileW(h, u32::MAX, null_mut(), 0) } {
+        let n = unsafe { DragQueryFileW(h, i, null_mut(), 0) };
+        if n == 0 || n > 32767 {
+            return None;
+        }
+        let mut b = vec![0; n as usize + 1];
+        if unsafe { DragQueryFileW(h, i, b.as_mut_ptr(), n + 1) } != n {
+            return None;
+        }
+        let path = PathBuf::from(String::from_utf16(&b[..n as usize]).ok()?);
+        if !path.is_absolute() {
+            return None;
+        }
+        files.push(path)
+    }
+    (!files.is_empty()).then_some(files)
+}
+fn matches_view(p: &Paste, view: Option<&PathBuf>, sequence: u32) -> bool {
+    sequence != 0 && sequence == p.seq && view == Some(&p.target)
+}
+pub fn current(p: &Paste) -> bool {
+    matches_view(p, location(p.hwnd as HWND).as_ref(), unsafe {
+        GetClipboardSequenceNumber()
+    })
 }
 fn location(hwnd: HWND) -> Option<PathBuf> {
     let mut b = vec![0; 32768];
@@ -89,11 +161,7 @@ pub fn fallback(p: &Paste) -> bool {
     let hwnd = p.hwnd as HWND;
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<u16> = p.target.as_os_str().encode_wide().chain([0]).collect();
-    unsafe {
-        location(hwnd).as_ref() == Some(&p.target)
-            && GetClipboardSequenceNumber() == p.seq
-            && explorer_paste(hwnd, path.as_ptr())
-    }
+    unsafe { current(p) && explorer_paste(hwnd, path.as_ptr()) }
 }
 pub fn listen(
     enabled: Arc<AtomicBool>,
@@ -109,12 +177,16 @@ pub fn listen(
                 UnregisterHotKey(null_mut(), 1);
                 active = false;
                 let hwnd = explorer_focus();
-                if !hwnd.is_null() {
+                if !hwnd.is_null() && enabled.load(Relaxed) && !busy.load(Relaxed) {
                     if let (Some(mut p), Some(dest)) = (clipboard(), location(hwnd)) {
                         p.hwnd = hwnd as usize;
                         p.target = dest;
-                        busy.store(true, Relaxed);
-                        send(Ok(p));
+                        if explorer_focus() == hwnd
+                            && enabled.load(Relaxed)
+                            && !busy.swap(true, Relaxed)
+                        {
+                            send(Ok(p));
+                        }
                     } else {
                         send(Err(
                             "Could not resolve this folder. Use Explorer’s Paste menu.".into(),

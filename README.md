@@ -4,16 +4,18 @@
 
 Hikyaku copies files in parallel and reads each copy back before giving it its final name. Drop in files and folders, choose a destination, and watch copy and verification progress in one window.
 
-**Windows x64 · 0.1.0 preview** &nbsp; [Build](#build-on-windows) · [File safety](docs/safety.md) · [Checksums](#checksums) · [Performance](#performance)
+**Windows x64 · 0.2.0 preview** &nbsp; [Build](#build-on-windows) · [File safety](docs/safety.md) · [Checksums](#checksums) · [Benchmarks](docs/benchmark.md)
 
-This is an early preview. Start with disposable files and keep independent backups. There is no signed release yet.
+**Testing paused.** Endpoint protection quarantined a recovery file during local conflict tests. The corresponding new destination was also missing after the run. The cause has not been established. Do not run this preview on personal files or restore quarantined items on the strength of these benchmark results. There is no signed release.
 
 ## Using Hikyaku
 
 1. Choose **Copy**, **Move** or **Test**. Drop files into the window, paste a file selection with Ctrl + V, or use the pickers.
-2. Select an existing destination folder for a copy or move. The default policy skips existing files. **Keep both** numbers the new copy. **Replace older** retains a backup of each previous version.
+2. Select an existing destination folder for a copy or move. If filenames collide, choose **Skip existing**, **Keep both** to number the incoming copies, or **Replace & back up** to retain the previous versions. The choice applies to the listed conflicts.
 3. Choose a checksum. BLAKE3 is the default. Test mode can also compare a single file with an expected digest.
 4. Press Start. Pause or stop between chunks. Open **File report** to see hashes, retained paths and errors. Save a JSON report before starting another transfer.
+
+**Recovery** lists interrupted transfers and jobs with unfinished files. Choose Resume to retry the unfinished items in the saved plan. Files of at least 1 MiB can reuse a matching partial after checking its identity and comparing every saved byte with the source. Smaller files restart. Recovery always verifies the finished copy.
 
 **Move keeps a recovery copy.** Each source file is renamed in its original folder only after its copy has been verified and published. This leaves the original folders and uses space on both drives. Read [how recovery works](docs/safety.md) before using Move.
 
@@ -21,9 +23,12 @@ The three themes are Pine, Dusk and Snow. Choose one in Settings. Hikyaku rememb
 
 ## Explorer paste chooser
 
-The experimental chooser is off by default. Enable it in Settings and leave Hikyaku open or minimized. When Explorer's file pane has focus and the clipboard contains files, Ctrl + V can offer Explorer, Hikyaku, or Hikyaku with replacement of older versions. Closing the application ends the integration.
+In Settings, choose **Explorer Ctrl + V**. It starts off and resets on exit. Leave Hikyaku open or minimized.
 
-This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. Explorer integration still needs end-to-end testing across Windows builds, tabs and desktop configurations.
+- **Ask each time** offers Explorer, Hikyaku, or Hikyaku with replacement of older versions.
+- **Automatically copy and move with Hikyaku** starts a verified copy for Ctrl+C or a recovery move for Ctrl+X when you paste into a supported folder. Both use BLAKE3. If files already exist, the app pauses for a decision before copying. Ambiguous clipboard actions and active selections in the app still get a chooser. Starting a move manually requires confirmation.
+
+This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. A live two-file paste and Explorer fallback passed on Windows 11. If another shell extension handles Paste, its own chooser can appear after selecting Explorer. Other Windows builds, tab configurations and the desktop still need testing.
 
 ## Checksums
 
@@ -33,11 +38,11 @@ Use BLAKE3 for routine verification or SHA-256 to compare a published SHA-256 ch
 
 ## Performance
 
-Rust workers process files in parallel, largest first. Automatic mode uses up to the available logical processors, with no fixed application ceiling on the worker setting. For a small number of large files, BLAKE3 can also use a shared Rayon pool. The worker setting controls file workers. Set it to 1 to disable parallel hashing as well.
+Rust workers process files in parallel, largest first. Automatic mode checks the source and destination storage. It starts with one worker on drives reporting seek penalties, two for removable, remote or unknown volumes, three for verified SSD jobs and four for verified NVMe jobs, subject to available CPUs and files. Copy-only jobs on solid-state storage can use all available logical processors. The manual worker setting has no fixed application ceiling. Set it to 1 to disable parallel hashing as well.
 
 More workers can slow a single disk down. Try 1–2 for a mechanical disk or a busy share, then measure on your own hardware. The live graph tracks bytes processed, including read-back. The final speed is payload bytes divided by elapsed time.
 
-The [benchmark](tests/files.rs) creates a 256 MiB test file and checks the output byte for byte. It runs on the local filesystem with Windows caching. Results depend on storage, load, cache and verification. There is no claim of a speed advantage over other applications.
+See the [75-run Windows Shell and TeraCopy comparison](docs/benchmark.md) for timings, the independent SHA-256 audit, variability and reproduction steps. The smaller [throughput smoke test](tests/files.rs) creates a 256 MiB test file and compares it byte for byte.
 
 ## Build on Windows
 

@@ -23,6 +23,7 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 use wry::{DragDropEvent, WebViewBuilder};
 
 enum Msg {
+    Review(Value, std::sync::mpsc::Sender<Conflict>),
     Cmd(Value),
     Js(Value),
     Finish(Option<String>),
@@ -80,9 +81,12 @@ fn main() {
     let enabled = Arc::new(AtomicBool::new(false));
     let busy = Arc::new(AtomicBool::new(false));
     let mut listening = false;
+    let mut automatic = false;
+    let mut review = None;
     let mut pending = None;
     let mut running = false;
     let mut ctl = Arc::new(Control::default());
+    let jobs = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Hikyaku/Jobs"));
     let settings = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey("Software\\Hikyaku")
         .ok()
@@ -99,12 +103,16 @@ fn main() {
  match event{
  Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
  Event::UserEvent(Msg::Js(v))=>show(&web,v),
+ Event::UserEvent(Msg::Review(data,response))=>{
+ review=Some(response);window.set_minimized(false);window.set_focus();show(&web,data);
+ }
  Event::UserEvent(Msg::Paste(p))=>{
  if running||pending.is_some(){warn(&web,"Another transfer is active. Paste again when ready.");return}
  window.set_minimized(false);window.set_visible(true);window.set_focus();
- show(&web,json!({"paste":p.files,"dest":p.target,"cut":p.cut}));pending=Some(p);
+ show(&web,json!({"paste":p.files,"dest":p.target,"cut":p.cut,"auto":automatic && (p.copy||p.cut)}));pending=Some(p);
  }
  Event::UserEvent(Msg::Finish(err))=>{
+ review=None;
  running=false;busy.store(false,Relaxed);
  show(&web,json!({"done":true,"error":err}));
  }
@@ -122,12 +130,18 @@ fn main() {
  "max"=>window.set_maximized(!window.is_maximized()),
  "close"=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
  "shell"=>{
+ automatic=v["on"]==true && v["auto"]==true;
  enabled.store(v["on"]==true,Relaxed);
  if !listening{listening=true;shell::listen(enabled.clone(),busy.clone(),move|p|{let _=proxy.send_event(match p{Ok(p)=>Msg::Paste(p),Err(e)=>Msg::Js(json!({"warn":e}))});});}
  }
  "dismiss"|"explorer" if !running=>{
  if let Some(p)=pending.take()&&v["cmd"]=="explorer"&&!shell::fallback(&p){warn(&web,"Clipboard or folder changed. Paste again in Explorer.")}
  busy.store(false,Relaxed);
+ }
+ "accept" if !running=>{
+ let valid=pending.take().is_some_and(|p|shell::current(&p));
+ busy.store(false,Relaxed);
+ show(&web,json!({"accepted":valid,"policy":v["policy"]}));
  }
  "clipboard"=>if let Some(p)=shell::clipboard(){show(&web,json!({"add":p.files}))}else{warn(&web,"Copy files in Explorer first.")},
  "pick"=>{
@@ -141,23 +155,45 @@ fn main() {
  if let Some(m)=msg{let _=proxy.send_event(Msg::Js(m));}
  });
  }
+ "jobs" if !running=>{
+ let dir=jobs.clone();
+ thread::spawn(move||{
+ let list=dir.as_deref().ok_or_else(||std::io::Error::other("Local app data folder unavailable")).and_then(hikyaku::transfer::pending);
+ let _=proxy.send_event(Msg::Js(match list{Ok(rows)=>json!({"jobs":rows}),Err(e)=>json!({"warn":format!("Cannot list interrupted transfers. {e}")})}));
+ });}
  "start" if !running=>{
  let Ok(job)=serde_json::from_value::<Job>(v["job"].clone())else{show(&web,json!({"done":true,"error":"Invalid transfer settings"}));return};
  pending=None;busy.store(true,Relaxed);running=true;
  ctl=Arc::new(Control::default());let c=ctl.clone();
+ let dir=jobs.clone();
+ let resume_id=v["resume"].as_str().map(str::to_owned);
  thread::spawn(move||{
- let result=std::panic::catch_unwind(||run(&job,&c)).map_err(|_|"Worker interrupted. Check the log.".to_string()).and_then(|v|v.map_err(|e|e.to_string()));
+ let result=std::panic::catch_unwind(||{
+ let dir=dir.ok_or_else(||std::io::Error::other("Local app data folder unavailable"))?;
+ if let Some(id)=resume_id{resume(&dir,&id,&c)}else{run_interactive(&job,&c,&dir,&|rows|{
+ let (tx,rx)=std::sync::mpsc::channel();
+ let data=json!({"collisions":rows,"moving":matches!(job.mode,Mode::Move)});
+ proxy.send_event(Msg::Review(data,tx)).map_err(|_|std::io::Error::other("Window closed"))?;
+ rx.recv().map_err(|_|std::io::Error::other("Stopped"))
+ })}
+ }).map_err(|_|"Worker interrupted. Check the log.".to_string()).and_then(|v|v.map_err(|e|e.to_string()));
  let _=proxy.send_event(Msg::Finish(result.err()));
  });
  }
  "pause"=>ctl.pause.store(v["on"]==true,Relaxed),
- "cancel"=>ctl.cancel.store(true,Relaxed),
+ "resolve"=>if let Some(tx)=review.take(){
+ let choice=match v["choice"].as_str(){Some("skip")=>Conflict::Skip,Some("both")=>Conflict::Both,Some("replace")=>Conflict::Replace,_=>Conflict::Ask};
+ let _=tx.send(choice);
+ },
+ "cancel"=>{ctl.cancel.store(true,Relaxed);review=None;},
  "stats"=>{
  let c=&ctl;let phase=c.current.lock().unwrap().clone();
  let start=v["offset"].as_u64().unwrap_or(0) as usize;
  let log=c.log.lock().unwrap();
  let rows=if v["rows"]==true{log.get(start..log.len().min(start.saturating_add(100))).unwrap_or_default()}else{&[]};
- show(&web,json!({"stats":{"phase":phase,"total":c.total.load(Relaxed),"count":c.count.load(Relaxed),"bytes":c.bytes.load(Relaxed),"checked":c.checked.load(Relaxed),"workers":c.workers.load(Relaxed),"success":c.complete.load(Relaxed),"failed":c.failed.load(Relaxed),"skipped":c.skipped.load(Relaxed),"rows":rows,"offset":start,"size":log.len()}}))
+ let data=json!({"stats":{"phase":phase,"total":c.total.load(Relaxed),"count":c.count.load(Relaxed),"bytes":c.bytes.load(Relaxed),"reused":c.reused.load(Relaxed),"checked":c.checked.load(Relaxed),"workers":c.workers.load(Relaxed),"success":c.complete.load(Relaxed),"failed":c.failed.load(Relaxed),"skipped":c.skipped.load(Relaxed),"rows":rows,"offset":start,"size":log.len()}});
+ drop(log);
+ show(&web,data)
  }
  "save" if !running=>{
  let c=ctl.clone();thread::spawn(move||{

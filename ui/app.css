@@ -375,7 +375,12 @@ h3 {
 #details {
   width: min(690px, 94vw);
 }
-#items {
+#shell { width:100% }
+#conflicts {width:min(680px,96vw)}
+#conflicts .end {flex-wrap:wrap}
+#duplicatesList {max-height:41vh;overflow:auto;user-select:text}
+#duplicatesList .item b {white-space:normal}
+#items, #joblist {
   max-height: 55vh;
   overflow: auto;
   user-select: text;

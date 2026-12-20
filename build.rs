@@ -9,10 +9,14 @@ fn main() {
         .warnings(false)
         .compile("legacy");
     println!("cargo:rerun-if-changed=native/windows.cpp");
+    println!("cargo:rerun-if-changed=native/volume.cpp");
+    println!("cargo:rerun-if-changed=native/bench.cpp");
     println!("cargo:rerun-if-changed=assets/hikyaku.ico");
     cc::Build::new()
         .cpp(true)
         .file("native/windows.cpp")
+        .file("native/volume.cpp")
+        .file("native/bench.cpp")
         .flag("/std:c++17")
         .compile("native");
     for lib in ["ole32", "oleaut32", "uuid", "shell32", "user32"] {
