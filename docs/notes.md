@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · Pause and stop
+
+**Transfer controls** · In `1ce9845`, paused workers wait for a signal. Stop wakes all of them and stays final even if Resume arrives late. A cancellation during conflict review prevents a late answer from starting a new journal. The window excludes paused time from its average speed and keeps “Stopping…” visible while the engine returns. Current I/O can still finish before a worker reaches the next checkpoint.
+
+**Tests** · Two 64 MiB synthetic copies exercised pause during writing and pause during read-back. The first resumed and matched the original byte for byte. The second stopped with the original intact, a pending journal and an unpublished partial file. Separate tests covered eight waiting threads and a delayed Keep both choice. In one optimized run, the first worker paused after 0.48 ms during copying and 3.96 ms during read-back. Stop during paused read-back returned in 5.39 ms. These observations measure the engine on one NVMe volume. Windows UI latency, blocked I/O and other drive types remain unmeasured.
+
+**Validation** · 27 selected Rust tests passed in debug. The four new control tests also passed in release. The Windows debug build, release benchmark helper, formatting, all-target Clippy and simulated window checks passed. The [three-round timing study](benchmark.md#verified-copy-phases) rechecked 4,323 outputs after the initial comparisons. The full suite and live cut and replacement paths remain untested in this pass.
+
+**Endpoint protection** · Leave Bitdefender and quarantine unchanged. Revisit the earlier incident if it recurs. The cause remains unknown. No exclusions were added and no items were restored. Keep the missing-file case open in the release review.
+
 ## 20 December 2026 · Comparison and interrupted moves
 
 **Decision** · Keep the four-worker automatic NVMe setting. In multi-file transfers with more than one worker, hash files below 32 MiB on their existing workers. This reduced CPU time and memory in all ten paired trials. Elapsed-time wins were evenly split. See the [chart](compare.html), [trial tables and limitations](benchmark.md) and [paired measurements](mixed-pairs.jsonl).

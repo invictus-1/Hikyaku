@@ -66,6 +66,22 @@ Median CPU time fell by 55.7% and median peak working set fell by 10.8%. The two
 
 The baseline was the same helper used in the three-way comparison. The candidate helper SHA-256 was `9EE852C248AC7F40A06FDDEC76F5DE001FE10ECF1D87E416C1FA1F28A0675531`. The candidate also included recovery changes outside the exercised empty-destination path. To repeat, preserve a trusted earlier helper in a separate directory, build the candidate and run `python tools/compare.py --baseline local/baseline-97c793b/bench.exe --rounds 10`. Add `--audit-only` followed by the run folder to repeat the check without executing either helper.
 
+## Verified copy phases
+
+On 20 December 2026 the release benchmark helper at `1ce9845` ran three rounds of automatic BLAKE3 copies on the same NVMe volume. All 4,323 output files passed an immediate SHA-256 comparison and a second check against regenerated data. [Nine raw measurements](phases.jsonl) include process costs and launch-to-exit time.
+
+| Workload | Operation seconds, median (range) | Setup s | Copy worker s | Flush worker s | Verify worker s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,200 small files | 2.566 (2.496–2.949) | 0.108 | 0.172 | 4.195 | 0.063 |
+| 240 mixed files | 1.123 (1.071–1.699) | 0.031 | 0.207 | 1.671 | 0.459 |
+| One 1 GiB file | 1.036 (0.909–1.224) | 0.003 | 0.388 | 0.354 | 0.276 |
+
+Each phase shows its own median. Setup measures elapsed time through planning, collision review and journal creation. The last three columns sum time spent by file workers in each run. Four workers overlap on the small and mixed workloads, so worker seconds can exceed operation time. The single large file used one file worker. Copy includes source hashing, flush measures staged data sync calls, and verify includes seeking back and comparing hashes. These counters cover primary and named streams. Per-file opens, publication, metadata and later journal writes fall outside those three counters.
+
+Flush waits dominated measured worker time on both multi-file sets. Test how many concurrent writes the device handles well while keeping every flush and read-back. Three rounds on one machine cannot establish a general speed advantage. This follow-up measures Hikyaku alone. The earlier three-way comparison remains separate.
+
+To repeat, build the release example as above and run `python tools/compare.py --automatic --rounds 3`. Repeat with `--audit-only local/bench-<run-number>` for the independent check. Phase timing is disabled in the desktop app.
+
 ## Earlier baseline
 
 **Historical results · distribution on hold.** These 75 runs used fresh destinations with Skip existing. They preceded the final automatic cut and conflict-dialog changes. The follow-up test of the automatic collision scan could not start because the Rust toolchain's Cargo executable was missing. Cargo has since been repaired. The [automatic copy follow-up](#automatic-copy-follow-up) measures the updated journal on Hikyaku alone. A separate conflict test later had a recovery file quarantined and the corresponding new destination was no longer present. Do not use this preview for important files.
