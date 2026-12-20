@@ -30,7 +30,7 @@
 - [x] Verify hidden reminder geometry on both 150% monitors and suppression while Windows reports busy.
 - [ ] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled.
 - [x] Revalidate the original Explorer action and file selection at transfer start and the clipboard and folder after conflict review.
-- [ ] Validate live automatic Ctrl+C and Ctrl+X followed by paste, including stale selections, Explorer tabs, desktop destinations, conflicting names and cancellation.
+- [ ] Validate live automatic Ctrl+C and Ctrl+X followed by paste, including stale selections, Explorer tabs, desktop destinations, conflicting names and cancellation. [Two-tab automatic copy, Keep both, Cancel, stale tab and stale clipboard checks passed](docs/explorer.md#two-tab-copy-trial). Live automatic cut and desktop pastes remain open.
 - [x] Investigate a supported on-demand Explorer extension for context menus and drag-and-drop. [Document the supported actions](docs/explorer.md) and preserve a direct Explorer fallback. The extension itself is proposed.
 
 **Exit criteria** · No duplicate transfers, lost cut selections or unexpected replacements. Closing Hikyaku ends reminders and shortcut handling. No login entry or resident service is planned.

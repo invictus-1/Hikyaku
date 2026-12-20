@@ -42,9 +42,9 @@ In Settings, choose **Explorer Ctrl + V**. It starts off and resets on exit. Lea
 
 [Explorer integration notes](docs/explorer.md) describe the proposed context menu and right-drag commands. Neither is installed in this preview.
 
-This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. A live two-file paste and Explorer fallback passed on Windows 11. If another shell extension handles Paste, its own chooser can appear after selecting Explorer. Other Windows builds, tab configurations and the desktop still need testing.
+This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. A live two-file paste and Explorer fallback passed on Windows 11. Automatic copies to the second tab, Keep both, Cancel and changed-selection checks also passed in a [two-tab trial](docs/explorer.md#two-tab-copy-trial). If another shell extension handles Paste, its own chooser can appear after selecting Explorer. Live automatic cut and desktop pastes, other tab layouts and other Windows builds still need testing.
 
-Hikyaku compares an Explorer request with its original file list, destination, copy or cut action and clipboard sequence before starting. It checks the folder and clipboard again after conflict review. If either changed, paste again into the intended folder.
+Hikyaku matches the focused file pane to its exact Explorer view and checks that the pane is still in front in its window. It compares the request with its original file list, destination, copy or cut action and clipboard sequence before starting. It checks the folder and clipboard again after conflict review. If either changed, paste again into the intended folder.
 
 ## Updates
 

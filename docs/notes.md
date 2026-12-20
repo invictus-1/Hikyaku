@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · Explorer tab routing
+
+**Finding** · A live paste in the second Explorer tab proposed a file in the first tab as the destination. Conflict review caught the self-copy and the trial was canceled. The resolver now captures the focused file pane, matches the exact Shell view and revalidates its position and folder at each handoff. See the [two-tab reproduction](explorer.md#two-tab-copy-trial).
+
+**Live checks** · Automatic Ctrl+C and Ctrl+V, verified read-back, Keep both, Cancel, a tab change during conflict review and a clipboard change in the same tab passed in the Windows app. One keyboard copy attempt did not change the pending selection. The following Keep both choice created an additional numbered copy. Using Explorer's Copy command changed the clipboard and blocked the stale operation. Two independent audits of the retained trial checked 16 primary streams, including every original and numbered copy. A negative check without the extra expected copy rejected the unexpected filename.
+
+**Limits** · The separate focused-folder test process got access denied from the Shell COM service. Live checks used the app itself. The cut fixture was selected with Ctrl+X. The live paste did not run because the environment blocked a move that could remove the source name. The original remained intact. A copy selection replaced the pending cut. Both test windows were closed and automatic routing ended. The desktop destination and an actual move remain unverified. The visible reminder was still suppressed by Windows. No benchmark results were collected under concurrent load. The earlier datasets still await a normal restart.
+
+**Build** · Five focused Rust tests, the simulated UI suite, formatting, all-target Clippy and the release build passed. The cut test exercises an in-memory file selection, explicit move flags and stale clipboard rejection without dispatching a transfer. The release build was rebuilt after extracting the existing clipboard flag decoding into a testable constructor. No release was published.
+
 ## 20 December 2026 · Copy queue, manifests and replacement safety
 
 **Progress** · 21 of 29 roadmap items are complete. The three new items cover the queue and manifest features, isolated replacement validation and the [Explorer extension investigation](explorer.md). Automatic Explorer routing remains opt-in. No shell extension was registered. Protection and quarantine were left alone.

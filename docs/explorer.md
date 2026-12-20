@@ -12,6 +12,25 @@
 | Drop files directly on Hikyaku | Add the selection for review | Keep this behavior. |
 | Virtual folders, offline sources, links or unsupported clipboard formats | Use Explorer | Hide the commands or decline before a transfer starts. |
 
+## Two-tab copy trial
+
+On Windows 11, two Explorer tabs in one window exposed different file panes. The original resolver picked the first visible Shell view. Ctrl+V in the second tab proposed copying the input file onto itself. The operation was canceled before any write. [Microsoft documents that IsWindowVisible can succeed for a covered window](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible).
+
+The updated resolver uses the [GUI thread's focused control](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo) to identify the file pane. At paste time it requires the Shell view's window handle to match. It preserves that handle alongside the Explorer frame and folder. During review Hikyaku can have focus, so the resolver checks the saved pane's position in the frame's child window stack before and after resolving the folder. If it cannot confirm the pane, it declines to transfer. Unusual layouts or a minimized Explorer window may require a fresh paste.
+
+### Repeat with disposable data
+
+Run `python -B tools/explorer_trial.py --prepare` from the project root. It creates a unique folder under `local` and prints the trial name. Use only those files. The following live checks replace the clipboard selection and require a desktop reserved for testing.
+
+1. Open **Hikyaku input** and **Hikyaku output** in that order in one Explorer window. Enable automatic routing temporarily.
+2. Copy `03-conflict.txt` from the input and paste in the output. Confirm the destination is the output tab and the dialog shows 18 existing bytes and 33 incoming bytes before choosing **Keep both**.
+3. Copy `05-stale.txt` to the output. While the conflict window is open, activate the input tab. **Keep both** should now report a changed destination. No numbered file should appear.
+4. Copy `01-copy.txt` into the output. Confirm one success and 29 bytes read back. Paste again and choose **Cancel**. The report should say **Transfer stopped**.
+5. Open conflict review for the same copy again. Without switching tabs, use Explorer's Copy button on another fixture in the output. **Keep both** should now report a changed selection. Leave the three original output fixtures untouched.
+6. Close Hikyaku and run `python -B tools/explorer_trial.py --audit TRIAL` with the printed trial name. Use `--repeat` only if a second copy of `01-copy.txt` was deliberately accepted. Audit mode regenerates expected contents independently and rejects extra or missing names, redirects, incorrect sizes and SHA-256 differences. It never starts a transfer.
+
+The live copy trial passed after the fix. The first attempt to change the clipboard by keyboard left the prior file selected for paste, producing an additional approved numbered copy. Repeating with Explorer's Copy button triggered the expected refusal. The audit checked all 16 files with `--repeat`. Cut intent was exercised separately in memory. Desktop pastes and actual move completion were outside this trial.
+
 ## Windows interfaces
 
 Microsoft documents [IExplorerCommand with package identity](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer) for the Windows 11 context menu. A small native COM component can expose commands for files (`*`), selected folders (`Directory`) and folder backgrounds (`Directory\Background`). A sparse package could give the existing desktop app an identity without bundling the EXE. Opening a menu must never start a transfer. Read the selection on Invoke, launch the transfer process on demand and keep scanning, hashing and UI outside Explorer.

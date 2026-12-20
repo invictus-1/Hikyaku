@@ -51,6 +51,48 @@ mod tests {
         assert!(selection(&[]).is_none());
     }
     #[test]
+    #[ignore = "requires a focused Explorer fixture tab and HIKYAKU_TEST_VIEW"]
+    fn focused_folder() {
+        let expected = PathBuf::from(std::env::var_os("HIKYAKU_TEST_VIEW").unwrap());
+        assert!(
+            expected
+                .canonicalize()
+                .unwrap()
+                .starts_with(std::path::Path::new("local").canonicalize().unwrap())
+        );
+        let frame = unsafe { explorer_focus() };
+        assert!(!frame.is_null(), "Focus the test file pane");
+        let pane = unsafe { explorer_view(frame) };
+        assert!(!pane.is_null(), "Missing Shell view");
+        let path = location(frame, pane).expect("Could not resolve focused Shell view");
+        assert!(path == expected, "Resolved another folder");
+        assert_eq!(unsafe { explorer_view(frame) }, pane);
+    }
+    #[test]
+    fn cut_intent_needs_an_explicit_move_effect() {
+        use hikyaku::transfer::{Conflict, Job, Mode};
+        let files = selection(&[r"D:\Trial\input\02-cut.txt"]).unwrap();
+        let job = Job {
+            sources: files.clone(),
+            destination: r"D:\Trial\output".into(),
+            mode: Mode::Move,
+            conflict: Conflict::Ask,
+            algorithm: "BLAKE3".into(),
+            workers: 0,
+            expected: String::new(),
+        };
+        // No clipboard mutation, filesystem I/O or transfer dispatch.
+        for flags in [0, 1, 2, 3, 4, 5, 6, 7, u32::MAX] {
+            let mut request = Paste::selection(files.clone(), flags, 10);
+            request.target = job.destination.clone();
+            assert_eq!(request.copy, matches!(flags, 1 | 5));
+            assert_eq!(request.cut, flags == 2);
+            assert_eq!(matches_job(&request, &job), flags == 2);
+            assert!(!matches_view(&request, Some(&job.destination), 11));
+            assert!(!matches_view(&request, None, 10));
+        }
+    }
+    #[test]
     fn reject_stale_selection() {
         let p = Paste {
             files: vec!["C:\\a".into()],
@@ -58,6 +100,7 @@ mod tests {
             cut: true,
             copy: false,
             hwnd: 0,
+            pane: 0,
             seq: 8,
         };
         assert!(matches_view(&p, Some(&p.target), 8));
@@ -92,7 +135,8 @@ mod tests {
 }
 unsafe extern "C" {
     fn explorer_focus() -> HWND;
-    fn explorer_path(hwnd: HWND, p: *mut u16) -> bool;
+    fn explorer_view(hwnd: HWND) -> HWND;
+    fn explorer_path(hwnd: HWND, pane: HWND, p: *mut u16) -> bool;
     fn desktop_path(hwnd: HWND, p: *mut u16) -> bool;
     fn explorer_paste(hwnd: HWND, path: *const u16) -> bool;
 }
@@ -103,7 +147,22 @@ pub struct Paste {
     pub cut: bool,
     pub copy: bool,
     hwnd: usize,
+    pane: usize,
     seq: u32,
+}
+
+impl Paste {
+    fn selection(files: Vec<PathBuf>, flags: u32, seq: u32) -> Self {
+        Self {
+            files,
+            target: PathBuf::new(),
+            cut: flags == 2,
+            copy: matches!(flags, 1 | 5),
+            hwnd: 0,
+            pane: 0,
+            seq,
+        }
+    }
 }
 
 pub fn clipboard() -> Option<Paste> {
@@ -136,14 +195,7 @@ pub fn clipboard() -> Option<Paste> {
             }
         }
         let seq = GetClipboardSequenceNumber();
-        Some(Paste {
-            files,
-            target: PathBuf::new(),
-            cut: flags == 2,
-            copy: matches!(flags, 1 | 5),
-            hwnd: 0,
-            seq,
-        })
+        Some(Paste::selection(files, flags, seq))
     }
 }
 unsafe fn drop_paths(h: *mut std::ffi::c_void) -> Option<Vec<PathBuf>> {
@@ -169,9 +221,11 @@ fn matches_view(p: &Paste, view: Option<&PathBuf>, sequence: u32) -> bool {
     sequence != 0 && sequence == p.seq && view == Some(&p.target)
 }
 pub fn current(p: &Paste) -> bool {
-    matches_view(p, location(p.hwnd as HWND).as_ref(), unsafe {
-        GetClipboardSequenceNumber()
-    })
+    matches_view(
+        p,
+        location(p.hwnd as HWND, p.pane as HWND).as_ref(),
+        unsafe { GetClipboardSequenceNumber() },
+    )
 }
 pub fn matches_job(p: &Paste, job: &hikyaku::transfer::Job) -> bool {
     use hikyaku::transfer::{Conflict, Mode};
@@ -181,9 +235,15 @@ pub fn matches_job(p: &Paste, job: &hikyaku::transfer::Job) -> bool {
         && job.algorithm == "BLAKE3"
         && matches!(job.conflict, Conflict::Ask | Conflict::Newer)
 }
-fn location(hwnd: HWND) -> Option<PathBuf> {
+fn location(hwnd: HWND, pane: HWND) -> Option<PathBuf> {
     let mut b = vec![0; 32768];
-    if !unsafe { desktop_path(hwnd, b.as_mut_ptr()) || explorer_path(hwnd, b.as_mut_ptr()) } {
+    if !unsafe {
+        if pane.is_null() {
+            desktop_path(hwnd, b.as_mut_ptr())
+        } else {
+            explorer_path(hwnd, pane, b.as_mut_ptr())
+        }
+    } {
         return None;
     }
     let p = PathBuf::from(String::from_utf16(&b[..b.iter().position(|v| *v == 0)?]).ok()?);
@@ -210,10 +270,13 @@ pub fn listen(
                 active = false;
                 let hwnd = explorer_focus();
                 if !hwnd.is_null() && enabled.load(Relaxed) && !busy.load(Relaxed) {
-                    if let (Some(mut p), Some(dest)) = (clipboard(), location(hwnd)) {
+                    let pane = explorer_view(hwnd);
+                    if let (Some(mut p), Some(dest)) = (clipboard(), location(hwnd, pane)) {
+                        p.pane = pane as usize;
                         p.hwnd = hwnd as usize;
                         p.target = dest;
                         if explorer_focus() == hwnd
+                            && explorer_view(hwnd) == pane
                             && enabled.load(Relaxed)
                             && !busy.swap(true, Relaxed)
                         {
