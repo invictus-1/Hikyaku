@@ -19,6 +19,10 @@ unsafe extern "C" {
     fn listen_updates(enabled: bool, signal: extern "C" fn()) -> bool;
     fn show_update(version: *const u16) -> bool;
 }
+// A null version is a labelled sample. It never consumes a real reminder.
+pub fn preview() -> bool {
+    unsafe { show_update(std::ptr::null()) }
+}
 extern "C" fn file_selection() {
     if let Some(proxy) = PROXY.get()
         && let Ok(proxy) = proxy.lock()
@@ -212,6 +216,132 @@ impl Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::Gdi::*,
+        System::DataExchange::GetClipboardSequenceNumber,
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    };
+    static DESKTOP: Mutex<()> = Mutex::new(());
+    unsafe extern "C" {
+        fn prepare_update(monitor: HMONITOR, version: *const u16) -> HWND;
+    }
+    fn check_layout(popup: HWND, monitor: HMONITOR) {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            assert_ne!(GetMonitorInfoW(monitor, &mut info), 0);
+            assert_ne!(
+                GetWindowLongW(popup, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE,
+                0
+            );
+            let mut r = RECT::default();
+            assert_ne!(GetWindowRect(popup, &mut r), 0);
+            let dpi = GetDpiForWindow(popup) as i32;
+            let px = |n: i32| (n * dpi + 48) / 96;
+            let work = info.rcWork;
+            assert_eq!((r.right - r.left, r.bottom - r.top), (px(356), px(76)));
+            assert_eq!(
+                (work.right - r.right, work.bottom - r.bottom),
+                (px(16), px(16))
+            );
+            println!(
+                "Popup {} x {} at {} DPI. Working area {} x {}.",
+                r.right - r.left,
+                r.bottom - r.top,
+                dpi,
+                work.right - work.left,
+                work.bottom - work.top
+            );
+        }
+    }
+    #[test]
+    #[ignore = "requires a Windows desktop, uses hidden windows on every display"]
+    fn monitor_layouts() {
+        let _exclusive = DESKTOP.lock().unwrap();
+        unsafe extern "system" fn collect(
+            m: HMONITOR,
+            _: HDC,
+            _: *mut RECT,
+            context: isize,
+        ) -> i32 {
+            unsafe {
+                (*(context as *mut Vec<HMONITOR>)).push(m);
+            }
+            1
+        }
+        unsafe {
+            let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            assert!(!old.is_null());
+            let seq = GetClipboardSequenceNumber();
+            let mut monitors = Vec::<HMONITOR>::new();
+            assert_ne!(
+                EnumDisplayMonitors(
+                    null_mut(),
+                    null(),
+                    Some(collect),
+                    (&mut monitors as *mut Vec<HMONITOR>) as isize
+                ),
+                0
+            );
+            assert!(!monitors.is_empty());
+            for monitor in monitors {
+                let popup = prepare_update(monitor, null());
+                assert!(!popup.is_null());
+                assert_eq!(IsWindowVisible(popup), 0);
+                check_layout(popup, monitor);
+                assert_ne!(DestroyWindow(popup), 0);
+            }
+            SetThreadDpiAwarenessContext(old);
+            assert_eq!(GetClipboardSequenceNumber(), seq);
+        }
+    }
+    #[test]
+    #[ignore = "displays a six-second preview on the interactive Windows desktop"]
+    fn desktop_preview() {
+        let _exclusive = DESKTOP.lock().unwrap();
+        unsafe {
+            let seq = GetClipboardSequenceNumber();
+            let foreground = GetForegroundWindow();
+            let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY);
+            let started = Instant::now();
+            assert!(
+                preview(),
+                "Windows declined the notice or could not show it"
+            );
+            assert!(!preview(), "Only one notice should be visible");
+            let popup = FindWindowW(
+                windows_sys::w!("Hikyaku.UpdateNotice"),
+                windows_sys::w!("Hikyaku update preview"),
+            );
+            assert!(!popup.is_null() && IsWindowVisible(popup) != 0);
+            assert_eq!(GetForegroundWindow(), foreground);
+            check_layout(popup, monitor);
+            while IsWindow(popup) != 0 && started.elapsed() < Duration::from_secs(9) {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                assert_ne!(GetForegroundWindow(), popup);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(IsWindow(popup), 0);
+            assert!(started.elapsed() >= Duration::from_millis(5900));
+            assert_eq!(
+                GetClipboardSequenceNumber(),
+                seq,
+                "Clipboard sequence changed during test"
+            );
+            println!(
+                "Auto-dismissed in {:?}. No focus or clipboard changes by the notice.",
+                started.elapsed()
+            );
+        }
+    }
     #[test]
     fn stable_tags_and_errors() {
         let response = |tag: &str, draft: bool, pre: bool| {

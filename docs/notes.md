@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 20 December 2026 · Morning validation
+
+**Release status** · The prior quarantine remains unexplained. Distribution, live automatic cuts and live replacements are on hold. No antivirus exclusions, startup changes, clipboard replacement or new Explorer registration were used in this session.
+
+- **Recovery** checks completed items with saved digests before unfinished workers start. A test added a named stream to one completed copy and confirmed that Resume refused to write the second file or change the journal. New verified replacements save the previous file's digest and named stream digests before renaming it. The synthetic backup test detected a changed stream independently of the incoming file.
+- **Explorer** checks the requested file list, folder, operation and verification policy against the accepted paste. It rechecks the clipboard sequence and Explorer location at transfer start and after conflict review. The simulated UI covers automatic copy, cut, all four conflict actions and stale selections.
+- **Reminders** gained a labelled Preview button that leaves the schedule intact. Hidden native windows measured 534 × 114 pixels on each of two 144 DPI monitors with 24 pixels of clearance from the working area's lower and right edges. The clipboard sequence stayed unchanged. Windows reported busy during the visible test, so the on-screen fade, focus and minimized-window experience still need confirmation.
+- **Performance** is recorded in the [automatic copy follow-up](benchmark.md#automatic-copy-follow-up). All 7,205 primary streams passed a delayed check against deterministic bytes. Repeat the audit after the next normal restart.
+- **Build** passed the Windows debug build, formatting, Clippy across all targets with warnings denied, 17 selected Rust tests and the simulated window suite. A separate two-monitor layout test passed. The full transfer suite was not run.
+
 ## 20 December 2026 · 0.2 development build
 
 **Decision** · Keep distribution and live cut or replacement testing on hold. Continue with read-only checks, simulated scenarios and disposable copy fixtures. The earlier antivirus incident is unresolved. The build environment was repaired using the matching official Rust package. Protection settings and quarantine were left intact.

@@ -88,6 +88,7 @@ by("gear").onclick = () => by("settings").showModal();
 by("updatesOpen").onclick = () => by("updates").showModal();
 by("updatesClose").onclick = () => by("updates").close();
 by("checkNow").onclick = () => send("check");
+by("previewReminder").onclick = () => send("previewReminder");
 by("viewRelease").onclick = () => send("releases");
 by("autoCheck").onchange = by("remind").onchange = () => send("prefs", {
   automatic: by("autoCheck").checked,
@@ -245,7 +246,7 @@ function confirmAction(q, why, fn) {
     fn();
   };
 }
-function startJob(resume = null,automatic = false, audit = false) {
+function startJob(resume = null,automatic = false, audit = false, fromExplorer = false) {
   if (!sources.length) return toast("Add files or folders first.");
   if (mode !== "test" && !destination) return pick("destination");
   const workers = Number(by("workers").value);
@@ -280,7 +281,7 @@ function startJob(resume = null,automatic = false, audit = false) {
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
-    send(audit ? "recheck" : "start", { job, resume });
+    send(audit ? "recheck" : "start", { job, resume, fromExplorer });
     poll();
     timer = setInterval(poll, 180);
   };
@@ -330,7 +331,7 @@ function recovery(rows) {
       by("jobs").close();
       if (recheck) {
         confirmAction("Recheck saved checksums?", route.textContent +
-          "\n\nRead the verified destinations and any retained move originals. Skipped files and previous versions are excluded. Nothing will be changed.", () => {
+          "\n\nCheck verified destinations, retained originals and previous versions with recorded checksums. Nothing will be changed.", () => {
             sources = job.sources;
             destination = job.destination;
             mode = "test";
@@ -344,7 +345,7 @@ function recovery(rows) {
       const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older and retain backups",replace:"Replace previously approved files and keep backups"}[job.conflict];
       confirmAction("Resume " + job.mode + "?", route.textContent + "\n\n" + policy + " · " + algorithm +
         (job.mode==="move" ? "\nVerified sources are renamed to recovery copies." : "") +
-        "\nOnly unfinished items in the recorded plan will run.", () => {
+        "\nCompleted files with saved checksums are rechecked before unfinished transfers begin.", () => {
           sources = job.sources;
           destination = job.destination;
           mode = job.mode;
@@ -512,7 +513,7 @@ function accepted(policy,valid) {
   by("conflict").value = policy;
   by("algorithm").value = "BLAKE3";
   render();
-  startJob(null, Boolean(p.auto && policy==="ask" && by("shell").value==="auto"));
+  startJob(null, Boolean(p.auto && policy==="ask" && by("shell").value==="auto"), false, true);
 }
 by("choose").onclick = () => choose("ask");
 by("older").onclick = () => choose("newer");

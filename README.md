@@ -17,7 +17,7 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 
 **Recovery** lists interrupted transfers and jobs with unfinished files. Choose Resume to retry the unfinished items in the saved plan. Files of at least 1 MiB can reuse a matching partial after checking its identity and comparing every saved byte with the source. Smaller files restart. Recovery always verifies the finished copy.
 
-**Recheck** in Recovery reads the saved destinations and retained move originals from up to five recent verified jobs. It compares primary data and named streams with their recorded checksums. Review the file report for missing or changed files. Rechecking never repairs, replaces or moves a file.
+**Recheck** in Recovery reads destinations, retained move originals and previous versions with saved checksums from up to five recent verified jobs. It checks the primary data and named streams independently. Resume runs the same checks on completed entries before continuing an interrupted job. A failed check blocks the retry and identifies the affected path in the file report.
 
 **Move keeps a recovery copy.** Each source file is renamed in its original folder only after its copy has been verified and published. This leaves the original folders and uses space on both drives. Read [how recovery works](docs/safety.md) before using Move.
 
@@ -32,13 +32,15 @@ In Settings, choose **Explorer Ctrl + V**. It starts off and resets on exit. Lea
 
 This preview handles one transfer at a time. The shortcut is registered while eligible, so very fast focus changes or another clipboard utility can interfere. It does not replace right-click Paste, drag-and-drop between Explorer windows, or operations initiated by other apps. Use the standard Explorer menu for unsupported locations. A live two-file paste and Explorer fallback passed on Windows 11. If another shell extension handles Paste, its own chooser can appear after selecting Explorer. Other Windows builds, tab configurations and the desktop still need testing.
 
+Hikyaku compares an Explorer request with its original file list, destination, copy or cut action and clipboard sequence before starting. It checks the folder and clipboard again after conflict review. If either changed, paste again into the intended folder.
+
 ## Updates
 
 Open **Settings → Check for updates** to see the installed version, last successful check and latest stable version. **Check now** works even with daily checks turned off. **View release** opens the [GitHub releases page](https://github.com/invictus-1/Hikyaku/releases) in your browser. Hikyaku does not install updates automatically.
 
 Daily checks and file reminders are on by default and can be switched off separately. While open or minimized, Hikyaku checks the public GitHub API over HTTPS. When an update is available, copying or cutting files can show a six-second reminder in the lower-right corner of the active monitor, at most once a day. Click the notice to view releases or use × to dismiss it.
 
-The reminder checks for the Windows file clipboard format without reading file names or contents. A copy or cut never triggers a network request. Closing Hikyaku stops both features. There is no background service or startup entry.
+Use **Preview** to try a labelled sample without changing your reminder schedule or opening a browser. Windows can suppress it during full-screen use. The reminder checks for the Windows file clipboard format without reading file names or contents. A copy or cut never triggers a network request. Closing Hikyaku stops both features. There is no background service or startup entry.
 
 ## Checksums
 

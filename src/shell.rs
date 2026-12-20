@@ -64,6 +64,30 @@ mod tests {
         assert!(!matches_view(&p, Some(&p.target), 9));
         assert!(!matches_view(&p, None, 8));
         assert!(!matches_view(&p, Some(&PathBuf::from("D:\\other tab")), 8));
+        use hikyaku::transfer::{Conflict, Job, Mode};
+        let mut job = Job {
+            sources: p.files.clone(),
+            destination: p.target.clone(),
+            mode: Mode::Move,
+            conflict: Conflict::Ask,
+            algorithm: "BLAKE3".into(),
+            workers: 0,
+            expected: String::new(),
+        };
+        assert!(matches_job(&p, &job));
+        job.mode = Mode::Copy;
+        assert!(!matches_job(&p, &job));
+        let copy = Paste {
+            copy: true,
+            cut: false,
+            ..p
+        };
+        assert!(matches_job(&copy, &job));
+        job.algorithm = "Off".into();
+        assert!(!matches_job(&copy, &job));
+        job.algorithm = "BLAKE3".into();
+        job.sources.push("other".into());
+        assert!(!matches_job(&copy, &job));
     }
 }
 unsafe extern "C" {
@@ -148,6 +172,14 @@ pub fn current(p: &Paste) -> bool {
     matches_view(p, location(p.hwnd as HWND).as_ref(), unsafe {
         GetClipboardSequenceNumber()
     })
+}
+pub fn matches_job(p: &Paste, job: &hikyaku::transfer::Job) -> bool {
+    use hikyaku::transfer::{Conflict, Mode};
+    p.files == job.sources
+        && p.target == job.destination
+        && matches!((&job.mode, p.cut), (Mode::Move, true) | (Mode::Copy, false))
+        && job.algorithm == "BLAKE3"
+        && matches!(job.conflict, Conflict::Ask | Conflict::Newer)
 }
 fn location(hwnd: HWND) -> Option<PathBuf> {
     let mut b = vec![0; 32768];

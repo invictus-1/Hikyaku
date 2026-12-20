@@ -13,7 +13,7 @@ pub(super) struct Snapshot {
     pub items: Vec<Item>,
     pub root: PathBuf,
 }
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub(super) struct Proof {
     pub hash: String,
     pub streams: Vec<(String, String)>,
@@ -22,6 +22,7 @@ pub(super) struct Proof {
 pub(super) enum Event {
     Partial(usize, PathBuf, u64, u32),
     Swap(usize, PathBuf),
+    Backup(usize, PathBuf, u64, Proof),
     Published(usize, PathBuf, Option<PathBuf>),
     Finished(usize),
     Checked(usize, Proof),
@@ -31,6 +32,7 @@ pub(super) enum Event {
 pub(super) struct State {
     pub partial: Option<(PathBuf, u64, u32)>,
     pub previous: Option<PathBuf>,
+    pub previous_proof: Option<(u64, Proof)>,
     pub published: Option<(PathBuf, Option<PathBuf>)>,
     pub done: bool,
     pub proof: Option<Proof>,
@@ -125,7 +127,16 @@ impl Journal {
                 Event::Partial(i, p, id, volume) => {
                     states.entry(i).or_default().partial = Some((p, id, volume))
                 }
-                Event::Swap(i, p) => states.entry(i).or_default().previous = Some(p),
+                Event::Swap(i, p) => {
+                    let state = states.entry(i).or_default();
+                    state.previous = Some(p);
+                    state.previous_proof = None;
+                }
+                Event::Backup(i, p, len, proof) => {
+                    let state = states.entry(i).or_default();
+                    state.previous = Some(p);
+                    state.previous_proof = Some((len, proof));
+                }
                 Event::Published(i, dst, old) => {
                     states.entry(i).or_default().published = Some((dst, old))
                 }
@@ -284,6 +295,9 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     }
     let mut dirs = HashSet::new();
     let mut locks = vec![guard_dir(&root)?];
+    // A completed record is evidence about the past. Check the actual files
+    // before any worker can extend a partial or rename a replacement.
+    audit::check_completed(&journal, &job, &items, &root, c)?;
     let mut remaining = vec![];
     for (i, item) in items.into_iter().enumerate() {
         c.checkpoint()?;

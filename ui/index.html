@@ -39,7 +39,7 @@
 <label class="check"><input type="checkbox" id="remind">Remind me when I copy or cut files</label>
 <p>When a newer version is available, a brief reminder appears at the bottom right once a day at most. Reminders work while Hikyaku is open or minimized.</p>
 <p>Only the public GitHub release is checked. File details stay on this PC. You choose when to download an update.</p>
-<div class="end"><button id="viewRelease" hidden>View release</button><button id="checkNow" class="primary">Check now</button><div class="spacer"></div><button id="updatesClose">Done</button></div></dialog>
+<div class="end"><button id="viewRelease" hidden>View release</button><button id="checkNow" class="primary">Check now</button><button id="previewReminder">Preview</button><div class="spacer"></div><button id="updatesClose">Done</button></div></dialog>
 <dialog id="jobs"><h2>Recovery &amp; recent transfers</h2><p>Resume interrupted jobs or recheck up to five recent verified transfers. Rechecking only reads files.</p><div id="joblist"></div><div class="end"><button onclick="by('jobs').close()">Close</button></div></dialog>
 <dialog id="details"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
 <dialog id="chooser"><h2>Paste files</h2><p id="route"></p><button data-icon="folder" id="windows">Use Explorer</button><button data-icon="shield" id="choose">Use Hikyaku</button><button data-icon="copy" id="older">Hikyaku · Replace older and keep backup</button><div class="end"><button id="dismiss">Cancel</button></div></dialog>

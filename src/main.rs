@@ -87,6 +87,7 @@ fn main() {
     let mut automatic = false;
     let mut review = None;
     let mut pending = None;
+    let mut accepted_paste = None;
     let mut running = false;
     let mut ctl = Arc::new(Control::default());
     let jobs = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Hikyaku/Jobs"));
@@ -127,6 +128,7 @@ fn main() {
  }
  Event::UserEvent(Msg::Cmd(v))=>{
  match v["cmd"].as_str().unwrap_or(""){
+ "previewReminder"=>if !updates::preview() {warn(&web,"Windows is busy or a reminder is already visible. Try again later.")},
  cmd @ ("check"|"prefs"|"releases")=>show(&web,updates.handle(cmd,&v,settings.as_ref(),proxy)),
  "ready"=>{
  eprintln!("Hikyaku ready");
@@ -150,7 +152,8 @@ fn main() {
  busy.store(false,Relaxed);
  }
  "accept" if !running=>{
- let valid=pending.take().is_some_and(|p|shell::current(&p));
+ accepted_paste=pending.take().filter(shell::current);
+ let valid=accepted_paste.is_some();
  busy.store(false,Relaxed);
  show(&web,json!({"accepted":valid,"policy":v["policy"]}));
  }
@@ -179,9 +182,14 @@ fn main() {
  ctl=Arc::new(Control::default());let c=ctl.clone();
  let dir=jobs.clone();
  let resume_id=v["resume"].as_str().map(str::to_owned);
+ let explorer=v["fromExplorer"]==true;
+ let selection=accepted_paste.take().filter(|_|explorer);
  thread::spawn(move||{
  let result=std::panic::catch_unwind(||{
  let dir=dir.ok_or_else(||std::io::Error::other("Local app data folder unavailable"))?;
+ if explorer && (audit || resume_id.is_some() || !selection.as_ref().is_some_and(|p|shell::matches_job(p,&job) && shell::current(p))) {
+ return Err(std::io::Error::other("Clipboard or Explorer folder changed. Paste again."));
+ }
  if audit {
  let id=resume_id.ok_or_else(||std::io::Error::other("Missing verification record"))?;
  recheck(&dir,&id,&c)
@@ -189,7 +197,11 @@ fn main() {
  let (tx,rx)=std::sync::mpsc::channel();
  let data=json!({"collisions":rows,"moving":matches!(job.mode,Mode::Move)});
  proxy.send_event(Msg::Review(data,tx)).map_err(|_|std::io::Error::other("Window closed"))?;
- rx.recv().map_err(|_|std::io::Error::other("Stopped"))
+ let decision=rx.recv().map_err(|_|std::io::Error::other("Stopped"))?;
+ if !matches!(decision,Conflict::Ask) && selection.as_ref().is_some_and(|p| !shell::current(p)) {
+ return Err(std::io::Error::other("Clipboard or Explorer folder changed during review. Paste again."));
+ }
+ Ok(decision)
  })}
  }).map_err(|_|"Worker interrupted. Check the log.".to_string()).and_then(|v|v.map_err(|e|e.to_string()));
  let _=proxy.send_event(Msg::Finish(result.err()));

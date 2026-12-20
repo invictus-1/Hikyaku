@@ -8,6 +8,7 @@ fn inspect(
     alg: &str,
     buf: &mut [u8],
     c: &Control,
+    progress: Option<&AtomicU64>,
 ) -> io::Result<String> {
     let parent = path.parent().ok_or_else(|| issue("Invalid folder"))?;
     let _guard = guard_dir(parent)?;
@@ -18,7 +19,7 @@ fn inspect(
     if file.metadata()?.len() != len {
         return Err(issue("File size changed"));
     }
-    let hash = pump(&mut file, None, buf, alg, c, Some(&c.bytes), true)?;
+    let hash = pump(&mut file, None, buf, alg, c, progress, true)?;
     compare(&proof.hash, &hash)?;
     let actual = streams(path)?;
     if actual.len() != proof.streams.len() {
@@ -39,6 +40,82 @@ fn inspect(
     Ok(hash)
 }
 
+type Check<'a> = (&'a Path, u64, &'a Proof, &'static str);
+
+fn planned_checks<'a>(
+    journal: &'a Journal,
+    job: &Job,
+    items: &'a [Item],
+    root: &Path,
+    c: &Control,
+) -> io::Result<Vec<Check<'a>>> {
+    let mut checks: Vec<Check<'a>> = vec![];
+    for (i, item) in items.iter().enumerate() {
+        c.checkpoint()?;
+        let Some(state) = journal.states.get(&i) else {
+            continue;
+        };
+        let Some(proof) = &state.proof else { continue };
+        let (dst, retained) = match &state.published {
+            Some((path, retained)) => (path, retained.as_ref()),
+            None => (&item.dst, None),
+        };
+        if !dst.starts_with(root)
+            || dst.parent() != item.dst.parent()
+            || dst.file_name().is_none()
+            || matches!(job.mode, Mode::Move) != retained.is_some()
+        {
+            return Err(issue("Invalid saved destination or recovery path"));
+        }
+        checks.push((dst, item.len, proof, "Destination"));
+        if let (Some(previous), Some((len, old))) = (&state.previous, &state.previous_proof) {
+            sibling(previous, &item.dst, "-previous")?;
+            checks.push((previous, *len, old, "Previous version"));
+        }
+        if let Some(path) = retained {
+            sibling(path, &item.src, "-moved")?;
+            if !path.is_absolute() {
+                return Err(issue("Invalid retained source"));
+            }
+            checks.push((path, item.len, proof, "Retained original"));
+        }
+    }
+
+    Ok(checks)
+}
+
+pub(super) fn check_completed(
+    journal: &Journal,
+    job: &Job,
+    items: &[Item],
+    root: &Path,
+    c: &Control,
+) -> io::Result<()> {
+    let checks = planned_checks(journal, job, items, root, c)?;
+    if checks.is_empty() {
+        return Ok(());
+    }
+    let mut buf = vec![0; 1 << 20];
+    for (path, len, proof, label) in checks {
+        c.checkpoint()?;
+        c.phase(path, "Checking completed files");
+        if let Err(err) = inspect(path, len, proof, &job.algorithm, &mut buf, c, None) {
+            c.checkpoint()?;
+            let detail = format!("{label} failed recheck at {}. {err}", path.display());
+            c.record(Entry {
+                source: path.to_owned(),
+                target: PathBuf::new(),
+                size: len,
+                status: "Failed".into(),
+                hash: String::new(),
+                detail: detail.clone(),
+            });
+            return Err(issue(format!("Resume blocked. {detail}")));
+        }
+    }
+    Ok(())
+}
+
 pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     let start = Instant::now();
     validate_id(id)?;
@@ -52,31 +129,7 @@ pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     if !NAMES.contains(&alg) || matches!(job.mode, Mode::Test) || !root.is_absolute() {
         return Err(issue("Invalid verification settings"));
     }
-    let mut checks = vec![];
-    for (i, item) in items.iter().enumerate() {
-        c.checkpoint()?;
-        let state = &journal.states[&i];
-        let Some(proof) = &state.proof else { continue };
-        let (dst, retained) = match &state.published {
-            Some((path, retained)) => (path, retained.as_ref()),
-            None => (&item.dst, None),
-        };
-        if !dst.starts_with(&root)
-            || dst.parent() != item.dst.parent()
-            || dst.file_name().is_none()
-            || matches!(job.mode, Mode::Move) != retained.is_some()
-        {
-            return Err(issue("Invalid saved destination or recovery path"));
-        }
-        checks.push((dst, item.len, proof, "Destination"));
-        if let Some(path) = retained {
-            sibling(path, &item.src, "-moved")?;
-            if !path.is_absolute() {
-                return Err(issue("Invalid retained source"));
-            }
-            checks.push((path, item.len, proof, "Retained original"));
-        }
-    }
+    let checks = planned_checks(&journal, &job, &items, &root, c)?;
     if checks.is_empty() {
         return Err(issue("No recorded checksums for this job"));
     }
@@ -91,7 +144,7 @@ pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     for (path, len, proof, label) in checks {
         c.checkpoint()?;
         c.phase(path, "Rechecking");
-        let result = inspect(path, len, proof, alg, &mut buf, c);
+        let result = inspect(path, len, proof, alg, &mut buf, c, Some(&c.bytes));
         c.checkpoint()?;
         let (status, hash, detail) = match result {
             Ok(hash) => (
@@ -102,7 +155,7 @@ pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
             Err(err) => ("Failed", String::new(), format!("{label} · {err}")),
         };
         c.record(Entry {
-            source: path.clone(),
+            source: path.to_owned(),
             target: PathBuf::new(),
             size: len,
             status: status.into(),
@@ -111,6 +164,103 @@ pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
         });
     }
     Ok(start.elapsed())
+}
+
+#[test]
+fn previous_version_is_checked_independently_including_named_streams() {
+    let dir = PathBuf::from("local").join(format!(
+        "audit-backup-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let root = dir.join("dest");
+    fs::create_dir(&root).unwrap();
+    let dst = root.join("example.txt");
+    let prior = unique(&dst, "previous");
+    let src = dir.join("example.txt");
+    let jobs = dir.join("jobs");
+    File::create_new(&dst).unwrap().write_all(b"new").unwrap();
+    File::create_new(&prior)
+        .unwrap()
+        .write_all(b"older")
+        .unwrap();
+    let ads = stream_path(&prior, ":note");
+    File::create_new(&ads)
+        .unwrap()
+        .write_all(b"retained")
+        .unwrap();
+    let job = Job {
+        sources: vec![src.clone()],
+        destination: root.clone(),
+        mode: Mode::Copy,
+        conflict: Conflict::Replace,
+        algorithm: "BLAKE3".into(),
+        workers: 1,
+        expected: String::new(),
+    };
+    let items = [Item {
+        src,
+        dst: dst.clone(),
+        len: 3,
+        modified: 0,
+        approved: None,
+    }];
+    let journal = Journal::start(&jobs, &job, &items, &root).unwrap();
+    let proof = previous_proof(
+        &prior,
+        &mut open(&prior, true).unwrap(),
+        "BLAKE3",
+        &Control::default(),
+        &mut [0; 4096],
+    )
+    .unwrap();
+    assert_eq!(proof.hash, blake3::hash(b"older").to_hex().as_str());
+    assert_eq!(proof.streams.len(), 1);
+    journal
+        .record(Event::Backup(0, prior.clone(), 5, proof), true)
+        .unwrap();
+    journal
+        .record(Event::Published(0, dst.clone(), None), false)
+        .unwrap();
+    journal
+        .record(
+            Event::Checked(
+                0,
+                Proof {
+                    hash: blake3::hash(b"new").to_hex().to_string(),
+                    streams: vec![],
+                },
+            ),
+            false,
+        )
+        .unwrap();
+    journal.record(Event::Closed, true).unwrap();
+    drop(journal);
+    let rows = history(&jobs).unwrap();
+    let id = rows[0].id();
+    let ok = Control::default();
+    recheck(&jobs, id, &ok).unwrap();
+    assert_eq!(ok.complete.load(Relaxed), 2);
+    assert_eq!(ok.bytes.load(Relaxed), 8);
+    File::options()
+        .append(true)
+        .open(&ads)
+        .unwrap()
+        .write_all(b"!")
+        .unwrap();
+    let changed = Control::default();
+    recheck(&jobs, id, &changed).unwrap();
+    assert_eq!(changed.complete.load(Relaxed), 1);
+    assert_eq!(changed.failed.load(Relaxed), 1);
+    let log = changed.log.lock().unwrap();
+    assert!(log[1].detail.contains("Previous version"));
+    assert!(log[1].detail.contains("mismatch"));
+    assert_eq!(fs::read(prior).unwrap(), b"older");
+    assert_eq!(fs::read(dst).unwrap(), b"new");
 }
 
 #[test]

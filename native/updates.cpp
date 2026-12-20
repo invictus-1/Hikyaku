@@ -50,6 +50,7 @@ extern "C" bool release_page() {
 // format check requires no clipboard opening, text, names or paths.
 static HWND listener = nullptr;
 static HWND notice = nullptr;
+static bool preview = false;
 static void (*signal_update)() = nullptr;
 static bool armed = false;
 static DWORD sequence = 0;
@@ -97,7 +98,7 @@ static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: {
       bool open = GET_X_LPARAM(lp) < r.right - scale(w, 36);
       DestroyWindow(w);
-      if (open) release_page();
+      if (open && !preview) release_page();
       return 0;
     }
     case WM_RBUTTONUP: DestroyWindow(w); return 0;
@@ -135,7 +136,7 @@ static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         DeleteObject(f);
       };
       line(60,15,15,600,RGB(236,243,249),title);
-      line(60,40,13,400,RGB(117,224,194),L"View release notes on GitHub  \x2197");
+      line(60,40,13,400,RGB(117,224,194),preview ? L"Sample only   \xb7   Click to dismiss" : L"View release notes on GitHub  \x2197");
       line(326,12,19,400,RGB(167,181,196),L"\xd7");
       EndPaint(w,&ps);
       return 0;
@@ -143,31 +144,46 @@ static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   }
   return DefWindowProcW(w,msg,wp,lp);
 }
-extern "C" bool show_update(const wchar_t* version) {
-  if (notice) return false;
-  QUERY_USER_NOTIFICATION_STATE state;
-  if (SUCCEEDED(SHQueryUserNotificationState(&state)) && state != QUNS_ACCEPTS_NOTIFICATIONS)
-    return false;
+// Construct and position the window while still hidden. This also lets
+// desktop tests validate each monitor without interrupting full-screen use.
+extern "C" HWND prepare_update(HMONITOR monitor, const wchar_t* version) {
+  if (notice) return nullptr;
   WNDCLASSW cls{};
   cls.lpszClassName = L"Hikyaku.UpdateNotice";
   cls.hInstance = GetModuleHandleW(nullptr);
   cls.hCursor = LoadCursorW(nullptr, IDC_HAND);
   cls.lpfnWndProc = notice_proc;
-  if (!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
+  if (!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return nullptr;
   MONITORINFO m{sizeof(m)};
-  if (!GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(),MONITOR_DEFAULTTOPRIMARY),&m)) return false;
-  auto title = std::wstring(L"Hikyaku ") + version + L" is available";
+  if (!GetMonitorInfoW(monitor,&m)) return nullptr;
+  preview = version == nullptr;
+  auto title = preview ? std::wstring(L"Hikyaku update preview")
+                       : std::wstring(L"Hikyaku ") + version + L" is available";
   notice = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
       cls.lpszClassName, title.c_str(), WS_POPUP, m.rcWork.left, m.rcWork.top,
       1,1,nullptr,nullptr,cls.hInstance,nullptr);
-  if (!notice) return false;
+  if (!notice) return nullptr;
   const int width = scale(notice,356), height = scale(notice,76), pad = scale(notice,16);
   const int radius = scale(notice,24);
   HRGN round = CreateRoundRectRgn(0,0,width+1,height+1,radius,radius);
   if (round && !SetWindowRgn(notice,round,FALSE)) DeleteObject(round);
-  if (!SetTimer(notice,1,6000,nullptr) || !SetLayeredWindowAttributes(notice,0,255,LWA_ALPHA) ||
+  if (!SetLayeredWindowAttributes(notice,0,255,LWA_ALPHA) ||
       !SetWindowPos(notice, HWND_TOPMOST, m.rcWork.right-width-pad, m.rcWork.bottom-height-pad,
-                    width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+                    width, height, SWP_NOACTIVATE)) {
+    DestroyWindow(notice);
+    return nullptr;
+  }
+  return notice;
+}
+extern "C" bool show_update(const wchar_t* version) {
+  QUERY_USER_NOTIFICATION_STATE state;
+  if (FAILED(SHQueryUserNotificationState(&state)) || state != QUNS_ACCEPTS_NOTIFICATIONS)
+    return false;
+  HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(),MONITOR_DEFAULTTOPRIMARY);
+  if (!prepare_update(monitor,version)) return false;
+  if (!SetTimer(notice,1,6000,nullptr) ||
+      !SetWindowPos(notice, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE)) {
     DestroyWindow(notice);
     return false;
   }

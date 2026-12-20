@@ -87,6 +87,48 @@ fn copy_recheck_is_read_only_and_detects_stream_changes() {
     assert_eq!(fs::read(&job.sources[0]).unwrap(), b"first");
 }
 #[test]
+fn resume_stops_before_writing_when_a_completed_copy_changes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (jobs, mut job) = fixture();
+    let second = job.sources[0].with_file_name("remaining.txt");
+    let mut lock = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&second)
+        .unwrap();
+    lock.write_all(b"next").unwrap();
+    job.sources.push(second.clone());
+    let c = Control::default();
+    run_saved(&job, &c, &jobs).unwrap();
+    drop(lock);
+    assert_eq!(c.complete.load(Relaxed), 1);
+    assert_eq!(c.failed.load(Relaxed), 1);
+    let records = pending(&jobs).unwrap();
+    let Pending::Ready { id, .. } = &records[0] else {
+        panic!("expected interrupted copy")
+    };
+    let before = fs::read(jobs.join(id)).unwrap();
+    let completed = job.destination.join("sample.txt");
+    // The original is preserved. Append a stream to the copy to model
+    // a change that leaves its primary stream and length intact.
+    let extra = completed.with_file_name("sample.txt:later");
+    fs::File::create_new(&extra)
+        .unwrap()
+        .write_all(b"added")
+        .unwrap();
+    let retry = Control::default();
+    let err = resume(&jobs, id, &retry).unwrap_err();
+    assert!(err.to_string().contains("Named streams changed"), "{err}");
+    assert_eq!(retry.failed.load(Relaxed), 1);
+    assert_eq!(retry.bytes.load(Relaxed), 0);
+    assert_eq!(fs::read(jobs.join(id)).unwrap(), before);
+    assert!(!job.destination.join("remaining.txt").exists());
+    assert_eq!(fs::read(&extra).unwrap(), b"added");
+    assert_eq!(fs::read(&completed).unwrap(), b"first");
+    assert_eq!(fs::read(second).unwrap(), b"next");
+}
+#[test]
 fn no_recheck_for_unverified_or_invalid_records() {
     let (jobs, mut job) = fixture();
     job.algorithm = "Off".into();

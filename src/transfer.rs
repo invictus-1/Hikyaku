@@ -820,6 +820,35 @@ fn check_publication(path: &Path, writer: &File, size: u64) -> io::Result<()> {
     }
     Ok(())
 }
+// Read the previous version through the same handle that will be renamed.
+// A failure to read any named stream leaves the existing destination intact.
+fn previous_proof(
+    path: &Path,
+    file: &mut File,
+    alg: &str,
+    c: &Control,
+    buf: &mut [u8],
+) -> io::Result<Proof> {
+    c.phase(path, "Checking previous version");
+    file.rewind()?;
+    let hash = pump(file, None, buf, alg, c, None, false)?;
+    let mut digests = vec![];
+    let mut names = streams(path)?;
+    names.sort_unstable();
+    for name in names {
+        let mut stream = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
+            .open(stream_path(path, &name))?;
+        plain(&stream.metadata()?)?;
+        digests.push((name, pump(&mut stream, None, buf, alg, c, None, false)?));
+    }
+    Ok(Proof {
+        hash,
+        streams: digests,
+    })
+}
 fn process(
     job: &Job,
     c: &Control,
@@ -858,8 +887,25 @@ fn process(
                         previous.display()
                     )));
                 }
-                let backup = open(previous, true)?;
+                let mut backup = open(previous, true)?;
+                if let Some((length, expected)) = &s.previous_proof {
+                    let mut scratch = vec![0; 1 << 20];
+                    if backup.metadata()?.len() != *length
+                        || previous_proof(previous, &mut backup, alg, c, &mut scratch)? != *expected
+                    {
+                        return Err(issue(format!(
+                            "Previous version changed. Inspect {}",
+                            previous.display()
+                        )));
+                    }
+                }
+                c.checkpoint()?;
                 rename(&backup, &e.target)?;
+            } else if !e.target.try_exists()? {
+                return Err(issue(format!(
+                    "Destination and previous version are missing. Inspect {}",
+                    previous.display()
+                )));
             }
         }
     }
@@ -970,7 +1016,7 @@ fn process(
     c.checkpoint()?;
     let mut backup = None;
     if matches!(job.conflict, Conflict::Newer | Conflict::Replace) && e.target.try_exists()? {
-        let old = open(&e.target, true)?;
+        let mut old = open(&e.target, true)?;
         let meta = old.metadata()?;
         if matches!(job.conflict, Conflict::Replace)
             && task.approved != Some((meta.len(), meta.last_write_time()))
@@ -983,7 +1029,14 @@ fn process(
             return Err(issue("Destination changed during transfer"));
         }
         let save = unique(&e.target, "previous");
-        task.save(Event::Swap(task.index, save.clone()), true)?;
+        let record = if task.journal.is_some() && alg != "Off" {
+            let proof = previous_proof(&e.target, &mut old, alg, c, buf)?;
+            Event::Backup(task.index, save.clone(), meta.len(), proof)
+        } else {
+            Event::Swap(task.index, save.clone())
+        };
+        task.save(record, true)?;
+        c.checkpoint()?;
         rename(&old, &save)?;
         backup = Some((old, save));
     }

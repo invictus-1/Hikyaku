@@ -13,8 +13,9 @@ The next milestone is a repeatable, independently verified transfer after Window
 - [x] Keep a recovery copy for moves. Check that the destination name still resolves to the staged file before renaming the source.
 - [x] Save per-file and named-stream checksums. Offer read-only rechecks for recent completed transfers.
 - [ ] Resolve the endpoint protection incident. Record vendor findings and test the affected scenario in isolation with protection enabled.
-- [ ] Cover interrupted publication, drive removal, low space, modified sources and concurrent writes. Confirm that resume reports previously completed items that have since changed.
-- [ ] Record and recheck the contents of previous destination versions as well as incoming files.
+- [x] Block Resume before writing if an entry with a saved checksum has changed. Test with a modified named stream.
+- [x] Record and recheck previous versions independently of incoming files. Exercise the journal with synthetic backups.
+- [ ] Validate the entire replacement path in isolation, including interrupted publication, missing backups, drive removal, low space and concurrent writes.
 
 **Exit criteria** · For every trial, compare the independent source manifest with each destination, retained original and expected backup immediately, after scanning and after reboot. Document any discrepancy. An unexplained missing or changed file blocks a release.
 
@@ -23,7 +24,9 @@ The next milestone is a repeatable, independently verified transfer after Window
 - [x] Keep Ctrl+V integration opt-in with chooser, automatic routing and Explorer fallback.
 - [x] Add manual checks and optional daily GitHub checks while Hikyaku is open or minimized.
 - [x] Implement a small bottom-right update notice after a file copy or cut. Limit reminders to once per day.
-- [ ] Verify the notice on multiple monitors and scaling levels, with the window minimized, during full-screen use and with reminders disabled. Confirm keyboard focus and clipboard contents stay unchanged.
+- [x] Verify hidden reminder geometry on both 150% monitors and suppression while Windows reports busy.
+- [ ] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled.
+- [x] Revalidate the original Explorer action and file selection at transfer start and the clipboard and folder after conflict review.
 - [ ] Validate live automatic Ctrl+C and Ctrl+X followed by paste, including stale selections, Explorer tabs, desktop destinations, conflicting names and cancellation.
 - [ ] Investigate a supported on-demand Explorer extension for context menus and drag-and-drop. Document the exact Windows operations it can handle and preserve a direct Explorer fallback.
 
@@ -32,6 +35,7 @@ The next milestone is a repeatable, independently verified transfer after Window
 ## 3. Measure performance on the current build · Planned
 
 - [x] Establish a 75-run single-volume NVMe baseline against Windows Shell and TeraCopy.
+- [x] Run 15 automatic Hikyaku copy trials with the checksum journal and add a read-only SHA-256 audit against regenerated fixture data.
 - [ ] Repeat with the new journal records and automatic conflict review. Measure verification, setup latency, CPU, peak memory and throughput separately.
 - [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations.
 - [ ] Compare automatic worker selection with manual sweeps. Measure responsiveness while pausing and canceling large jobs.

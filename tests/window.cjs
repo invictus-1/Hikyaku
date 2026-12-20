@@ -30,6 +30,7 @@ for (const cut of [false,true]) {
     w.receive({accepted:true,policy:"ask"});
     const start=messages.find(v=>v.cmd==="start");
     assert.equal(start.job.mode,cut?"move":"copy");
+    assert.equal(start.fromExplorer,true);
     assert.equal(start.job.conflict,"ask");
     assert.equal(start.job.algorithm,"BLAKE3");
     assert.equal(by("confirm").open,false);
@@ -62,6 +63,7 @@ for (const cut of [false,true]) {
   by("approve").click();
   const start=messages.find(v=>v.cmd==="start");
   assert.equal(start.resume,"123-1.job");
+  assert.equal(start.fromExplorer,false);
   assert.equal(start.job.algorithm,"BLAKE3");
   w.close();
 }
@@ -90,6 +92,9 @@ for (const cut of [false,true]) {
   assert.equal(by("updates").open,true);
   assert.match(by("releaseStatus").textContent,/No public/);
   assert(by("viewRelease").hidden);
+  by("previewReminder").click();
+  assert.deepEqual(messages.at(-1),{cmd:"previewReminder"});
+  assert(by("remind").checked);
   by("checkNow").click();
   assert.deepEqual(messages.at(-1),{cmd:"check"});
   w.receive({updates:{...updates,busy:true}});
