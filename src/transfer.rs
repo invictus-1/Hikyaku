@@ -27,8 +27,11 @@ use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::
 mod control_tests;
 #[path = "journal.rs"]
 mod journal;
+#[path = "manifest.rs"]
+mod manifest;
 use journal::{Event, Journal, Proof, State};
 pub use journal::{Pending, history, pending, recheck, resume};
+pub use manifest::{export_manifest, verify_manifest};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +90,7 @@ pub struct Control {
     parked: Mutex<usize>,
     wake: Condvar,
     pub timings: Option<Timings>,
+    export: Mutex<Option<(PathBuf, String)>>,
     pub total: AtomicU64,
     pub count: AtomicUsize,
     pub bytes: AtomicU64,
@@ -468,9 +472,9 @@ fn prepare(
             }
         }
     }
-    for (src, dst) in roots {
-        c.phase(&src, "Scanning");
-        plan.walk(src, dst)?;
+    for (src, dst) in &roots {
+        c.phase(src, "Scanning");
+        plan.walk(src.clone(), dst.clone())?;
     }
     if !job.expected.is_empty() && plan.items.len() != 1 {
         return Err(issue("An expected checksum requires exactly one file"));
@@ -531,7 +535,23 @@ fn prepare(
         t.setup_ns
             .store(started.elapsed().as_nanos() as u64, Relaxed);
     }
-    dispatch(job, c, &items, journal.as_ref())?;
+    dispatch(job, c, &items, journal.as_ref(), None)?;
+    if job.algorithm != "Off"
+        && c.failed.load(Relaxed) == 0
+        && c.skipped.load(Relaxed) == 0
+        && !items.is_empty()
+    {
+        let base = if !test {
+            Some(target)
+        } else if roots.len() == 1 && roots[0].0.is_dir() {
+            Some(roots[0].0.clone())
+        } else {
+            items[0].1.src.parent().map(Path::to_path_buf)
+        };
+        if let Some(base) = base {
+            *c.export.lock().unwrap() = Some((base, job.algorithm.clone()));
+        }
+    }
     Ok(started.elapsed())
 }
 
@@ -559,6 +579,7 @@ fn dispatch(
     c: &Control,
     items: &[(usize, Item)],
     journal: Option<&Journal>,
+    manifest: Option<&[String]>,
 ) -> io::Result<()> {
     let available = thread::available_parallelism().map_or(1, usize::from);
     let workers = if job.workers != 0 {
@@ -603,6 +624,7 @@ fn dispatch(
                             detail: String::new(),
                         };
                         let mut task = Task {
+                            expected: manifest.map_or(job.expected.as_str(), |hashes| &hashes[*i]),
                             index: *i,
                             modified: item.modified,
                             approved: item.approved,
@@ -757,6 +779,7 @@ fn create(p: &Path) -> io::Result<File> {
         .open(p)
 }
 struct Task<'a> {
+    expected: &'a str,
     index: usize,
     modified: u64,
     approved: Option<(u64, u64)>,
@@ -1008,8 +1031,8 @@ fn process(
     if test {
         e.target = PathBuf::new();
         e.hash = pump(&mut src, None, buf, alg, c, Some(&c.bytes), parallel)?;
-        if !job.expected.is_empty() {
-            compare(&job.expected, &e.hash)?;
+        if !task.expected.is_empty() {
+            compare(task.expected, &e.hash)?;
             e.status = "Matched".into()
         } else {
             e.status = "Hashed".into()

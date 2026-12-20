@@ -132,6 +132,107 @@ document.querySelectorAll("[data-mode]").forEach(
     }),
 );
 by("algorithm").onchange = render;
+let manifest = "", exportable = false, generation = 0;
+let waitingCount = 0;
+let queued = [], autoNext = false, queueJob = false, completedCopies = 0;
+function setList(path) {
+  manifest = path;
+  by("expected").hidden = !!path;
+  if (path) by("expected").value = "";
+  by("listName").hidden = !path;
+  by("listName").title = path;
+  text("listName", leaf(path));
+  text("importList", path ? "Remove list" : "Load list");
+  const known = {sha256:"SHA-256",sha512:"SHA-512",b3:"BLAKE3",md5:"MD5"}[path.split(".").pop().toLowerCase()];
+  if (path && known && [...by("algorithm").options].some(el=>el.value===known)) by("algorithm").value = known;
+  render();
+}
+by("importList").onclick = () => manifest ? setList("") : pick("manifest");
+by("exportList").onclick = () => send("manifestSave", {algorithm:by("algorithm").value});
+
+function showQueue() {
+  drawQueue();
+  if (!by("queue").open) by("queue").showModal();
+}
+function drawQueue() {
+  const n = queued.length, rows = by("queueRows");
+  if (waitingCount !== n) {
+    waitingCount = n;
+    send("waiting",{count:n});
+  }
+  const label = n ? "Queue · " + n : "Queue";
+  text("queueOpen", label);
+  by("queueOpen").classList.toggle("waiting", n > 0);
+  text("queueProgress", label);
+  by("queueProgress").hidden = !n && !queueJob;
+  text("queueTitle", "Copy queue · " + n + " waiting");
+  by("runQueue").disabled = !n || running || (!finished && sources.length > 0);
+  by("holdQueue").hidden = !running || !queueJob || !n;
+  text("holdQueue",autoNext ? "Hold after current" : "Continue after current");
+  text("queueState", running && queueJob
+    ? (autoNext && n ? "Next copy starts after success." : "Stopping after this copy.")
+    : !n ? "Add a verified copy from New transfer."
+    : !finished && sources.length ? "Queue or clear your selection before starting."
+    : "Ready · " + completedCopies + " completed in this session");
+  rows.replaceChildren();
+  queued.forEach((job, i) => {
+    const card = document.createElement("div");
+    card.className = "item";
+    const action = (label,disabled,fn) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.setAttribute("aria-label",label + " · copy " + (i+1));
+      b.disabled = disabled;
+      b.onclick = () => { fn(); drawQueue(); };
+      card.append(b);
+    };
+    action("Remove",false,()=>queued.splice(i,1));
+    action("Down",i===n-1,()=>[queued[i+1],queued[i]]=[queued[i],queued[i+1]]);
+    action("Up",i===0,()=>[queued[i-1],queued[i]]=[queued[i],queued[i-1]]);
+    const title = document.createElement("b"), route = document.createElement("div");
+    title.textContent = (i+1) + " · " + leaf(job.sources[0]) + (job.sources.length>1 ? " +" + (job.sources.length-1) : "");
+    route.className = "sub";
+    route.textContent = job.algorithm + " · " + ({ask:"Ask",both:"Keep both",skip:"Skip existing"})[job.conflict] + " → " + clean(job.destination);
+    route.title = job.sources.join("\n") + "\n→ " + job.destination;
+    card.append(title,route);
+    rows.append(card);
+  });
+}
+by("queueOpen").onclick = by("queueProgress").onclick = showQueue;
+by("queueClose").onclick = () => by("queue").close();
+by("holdQueue").onclick = () => {autoNext = !autoNext; drawQueue();};
+by("enqueue").onclick = () => {
+  if (mode !== "copy" || running || finished || !sources.length) return toast("Choose files for a copy first.");
+  if (!destination) return pick("destination");
+  const job = currentJob();
+  if (!job) return;
+  if (job.algorithm === "Off" || job.conflict === "newer")
+    return toast("Use verification and Ask, Skip or Keep both for queued copies.");
+  queued.push(job);
+  sources = [];
+  render();
+  drawQueue();
+  toast("Copy queued · " + queued.length + " waiting");
+};
+by("runQueue").onclick = () => {
+  if (running || !queued.length || (!finished && sources.length)) return;
+  by("queue").close();
+  autoNext = true;
+  nextCopy();
+};
+function nextCopy() {
+  const job = queued.shift();
+  sources = job.sources;
+  destination = job.destination;
+  mode = "copy";
+  by("algorithm").value = job.algorithm;
+  by("conflict").value = job.conflict;
+  by("workers").value = job.workers;
+  render();
+  startJob(null,false,false,false,true);
+  drawQueue();
+}
+
 function render() {
   const test = mode === "test",
     move = mode === "move",
@@ -142,6 +243,7 @@ function render() {
   });
   by("target").hidden = by("collision").hidden = test;
   by("match").hidden = !test;
+  by("enqueue").hidden = mode !== "copy";
   const a = by("algorithm");
   if (a.value === "Off" && mode !== "copy") a.value = "BLAKE3";
   if (a.lastChild) a.lastChild.disabled = mode !== "copy";
@@ -157,12 +259,12 @@ function render() {
     move
       ? "Verified move keeps a recovery copy beside each original."
       : test
-        ? "Calculate checksums without writing any files."
+        ? manifest ? "Select one folder and the list’s algorithm. Only listed files are checked." : "Calculate checksums without writing any files."
         : a.value === "Off"
           ? "Read-back is off. Copies will be unverified."
           : "Read back each copy and compare its checksum.",
   );
-  text("go", "Start " + mode);
+  text("go", test && manifest ? "Verify list" : "Start " + mode);
   icon(by("go"), "right");
 }
 function add(paths) {
@@ -190,6 +292,7 @@ function details(files) {
   text("detailTitle", (files ? "Selection" : "File report") + " · " + rowCount);
   by("clear").hidden = !files;
   by("save").hidden = files || running;
+  by("exportList").hidden = files || running || !exportable;
   by("more").hidden = rowCount <= limit;
   by("more").onclick = () => {
     limit += 100;
@@ -247,14 +350,12 @@ function confirmAction(q, why, fn) {
     fn();
   };
 }
-function startJob(resume = null,automatic = false, audit = false, fromExplorer = false) {
-  if (!sources.length) return toast("Add files or folders first.");
-  if (mode !== "test" && !destination) return pick("destination");
+function currentJob() {
   const workers = Number(by("workers").value);
   if (!Number.isSafeInteger(workers) || workers < 0)
     return toast("Enter a whole number of workers in Settings.");
-  const job = {
-    sources,
+  return {
+    sources: [...sources],
     destination,
     workers,
     mode,
@@ -262,8 +363,27 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
     conflict: by("conflict").value,
     expected: mode === "test" ? by("expected").value.trim() : "",
   };
+}
+function startJob(resume = null,automatic = false, audit = false, fromExplorer = false, queuedCopy = false) {
+  if (running) return;
+  if (!sources.length) return toast("Add files or folders first.");
+  if (mode !== "test" && !destination) return pick("destination");
+  const job = currentJob();
+  if (!job) return;
+  const list = mode==="test" && !audit && !resume ? manifest : "";
+  if (list && sources.length!==1) return toast("Select exactly one folder for this checksum list.");
   const begin = () => {
     running = true;
+    generation++;
+    exportable = false;
+    stats = null;
+    text("percent", "0.0%");
+    by("bar").style.width = "0%";
+    by("bar").parentElement.setAttribute("aria-valuenow","0");
+    for (const id of ["speed","amount","verified","count","phase","path","eta"]) text(id,"");
+    queueJob = queuedCopy;
+    if (!queueJob) autoNext = false;
+    drawQueue();
     rechecking = audit;
     finished = paused = stopping = false;
     report = [];
@@ -282,7 +402,7 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
-    send(audit ? "recheck" : "start", { job, resume, fromExplorer });
+    send(audit ? "recheck" : "start", { job, resume, fromExplorer, manifest:list || null });
     poll();
     timer = setInterval(poll, 180);
   };
@@ -362,7 +482,7 @@ function recovery(rows) {
   if (!by("jobs").open) by("jobs").showModal();
 }
 function poll() {
-  send("stats", { offset: report.length, rows: report.length < Math.max(500, limit) });
+  send("stats", { generation, offset: report.length, rows: report.length < Math.max(500, limit) });
 }
 by("pause").onclick = () => {
   paused = !paused;
@@ -382,6 +502,7 @@ by("cancel").onclick = () =>
     () => {
       if (!running) return;
       stopping = true;
+      autoNext = false;
       send("cancel");
       by("cancel").disabled = true;
       by("pause").disabled = true;
@@ -396,6 +517,7 @@ by("again").onclick = () => {
   by("expected").value = "";
   mode = "copy";
   by("conflict").value = "ask";
+  setList("");
   text("headline", "New transfer");
   render();
 };
@@ -445,6 +567,7 @@ function update(s) {
     percent = ok ? 100 : total ? Math.min(99.9, (done * 100) / total) : 0;
   text("percent", percent.toFixed(1) + "%");
   by("bar").style.width = percent + "%";
+  by("bar").parentElement.setAttribute("aria-valuenow",percent.toFixed(1));
   text(
     "speed",
     finished ? size(s.bytes / Math.max(0.001, elapsed)) + "/s" : stopping ? "—" : paused ? "Paused" : size(rate) + "/s",
@@ -552,7 +675,9 @@ function showConflicts(rows,moving) {
   by("conflicts").showModal();
 }
 window.receive = (v) => {
-  if (v.updates) updateSettings(v.updates);
+  if (v.confirmExit) {
+    if (!by("confirm").open) confirmAction("Leave the queue?", queued.length + " waiting copies will leave the queue. No files will be changed.", () => send("exitQueue"));
+  } else if (v.updates) updateSettings(v.updates);
   else if (v.init) {
     for (const name of [...v.init, "Off"]) by("algorithm").add(new Option(name, name));
     theme(v.theme);
@@ -584,8 +709,11 @@ window.receive = (v) => {
     text("choose", "Hikyaku · " + (v.cut ? "Move with recovery" : "Copy and verify"));
     icon(by("choose"), "shield");
     by("chooser").showModal();
+  } else if (v.manifest) {
+    if (mode==="test" && !running && !finished) setList(v.manifest);
   } else if (v.add) add(v.add);
   else if (v.dest) {
+    if (running || finished) return;
     destination = v.dest;
     render();
   } else if (v.warn) toast(v.warn);
@@ -596,9 +724,21 @@ window.receive = (v) => {
     running = false;
     finished = true;
     err = v.error;
+    exportable = !!v.exportable;
+    if (queueJob) {
+      const success = v.clean === true && !err && !stopping;
+      if (success) completedCopies++;
+      if (success && autoNext && queued.length && !document.querySelector("dialog[open]")) {
+        nextCopy();
+        return;
+      }
+      autoNext = false;
+      if (queued.length) toast("Queue held · " + queued.length + " waiting");
+      drawQueue();
+    }
     by("again").hidden = false;
     by("pause").hidden = by("cancel").hidden = true;
     poll();
-  } else if (v.stats) update(v.stats);
+  } else if (v.stats && (v.generation == null || v.generation === generation)) update(v.stats);
 };
 send("ready");

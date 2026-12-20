@@ -89,6 +89,7 @@ fn main() {
     let mut pending = None;
     let mut accepted_paste = None;
     let mut running = false;
+    let mut waiting = false;
     let mut ctl = Arc::new(Control::default());
     let jobs = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Hikyaku/Jobs"));
     let settings = RegKey::predef(HKEY_CURRENT_USER)
@@ -111,7 +112,7 @@ fn main() {
  match event{
  Event::UserEvent(Msg::Checked(result))=>show(&web,updates.finish(result,settings.as_ref())),
  Event::UserEvent(Msg::FileSelection)=>show(&web,updates.handle("file",&Value::Null,settings.as_ref(),proxy)),
- Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
+ Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>if running{warn(&web,"Stop the transfer before closing.")}else if waiting{show(&web,json!({"confirmExit":true}))}else{*flow=ControlFlow::Exit},
  Event::UserEvent(Msg::Js(v))=>show(&web,v),
  Event::UserEvent(Msg::Review(data,response))=>{
  if ctl.is_stopped(){return}
@@ -125,7 +126,8 @@ fn main() {
  Event::UserEvent(Msg::Finish(err))=>{
  review=None;
  running=false;busy.store(false,Relaxed);
- show(&web,json!({"done":true,"error":err}));
+ let clean=err.is_none() && ctl.failed.load(Relaxed)==0 && ctl.skipped.load(Relaxed)==0 && !ctl.is_stopped();
+ show(&web,json!({"done":true,"error":err,"clean":clean,"exportable":clean && ctl.can_export()}));
  }
  Event::UserEvent(Msg::Cmd(v))=>{
  match v["cmd"].as_str().unwrap_or(""){
@@ -142,7 +144,9 @@ fn main() {
  "drag"=>{let _=window.drag_window();}
  "min"=>window.set_minimized(true),
  "max"=>window.set_maximized(!window.is_maximized()),
- "close"=>if running{warn(&web,"Stop the transfer before closing.")}else{*flow=ControlFlow::Exit},
+ "close"=>if running{warn(&web,"Stop the transfer before closing.")}else if waiting{show(&web,json!({"confirmExit":true}))}else{*flow=ControlFlow::Exit},
+ "waiting"=>waiting=v["count"].as_u64().is_some_and(|n|n>0),
+ "exitQueue" if !running=>*flow=ControlFlow::Exit,
  "shell"=>{
  automatic=v["on"]==true && v["auto"]==true;
  enabled.store(v["on"]==true,Relaxed);
@@ -163,6 +167,7 @@ fn main() {
  thread::spawn(move||{
  let dialog=rfd::FileDialog::new();
  let msg=match v["kind"].as_str(){
+ Some("manifest")=>dialog.pick_file().map(|p|json!({"manifest":p})),
  Some("destination")=>dialog.pick_folder().map(|p|json!({"dest":p})),
  Some("folder")=>dialog.pick_folders().map(|p|json!({"add":p})),
  _=>dialog.pick_files().map(|p|json!({"add":p}))
@@ -183,6 +188,7 @@ fn main() {
  ctl=Arc::new(Control::default());let c=ctl.clone();
  let dir=jobs.clone();
  let resume_id=v["resume"].as_str().map(str::to_owned);
+ let manifest=v["manifest"].as_str().map(PathBuf::from);
  let explorer=v["fromExplorer"]==true;
  let selection=accepted_paste.take().filter(|_|explorer);
  thread::spawn(move||{
@@ -191,7 +197,10 @@ fn main() {
  if explorer && (audit || resume_id.is_some() || !selection.as_ref().is_some_and(|p|shell::matches_job(p,&job) && shell::current(p))) {
  return Err(std::io::Error::other("Clipboard or Explorer folder changed. Paste again."));
  }
- if audit {
+ if let Some(path)=manifest {
+ if explorer || audit || resume_id.is_some(){return Err(std::io::Error::other("Choose Test to check a manifest"))}
+ verify_manifest(&job,&c,&path)
+ }else if audit {
  let id=resume_id.ok_or_else(||std::io::Error::other("Missing verification record"))?;
  recheck(&dir,&id,&c)
  }else if let Some(id)=resume_id{resume(&dir,&id,&c)}else{run_interactive(&job,&c,&dir,&|rows|{
@@ -219,10 +228,18 @@ fn main() {
  let start=v["offset"].as_u64().unwrap_or(0) as usize;
  let log=c.log.lock().unwrap();
  let rows=if v["rows"]==true{log.get(start..log.len().min(start.saturating_add(100))).unwrap_or_default()}else{&[]};
- let data=json!({"stats":{"phase":phase,"total":c.total.load(Relaxed),"count":c.count.load(Relaxed),"bytes":c.bytes.load(Relaxed),"reused":c.reused.load(Relaxed),"checked":c.checked.load(Relaxed),"workers":c.workers.load(Relaxed),"success":c.complete.load(Relaxed),"failed":c.failed.load(Relaxed),"skipped":c.skipped.load(Relaxed),"rows":rows,"offset":start,"size":log.len()}});
+ let data=json!({"generation":v["generation"],"stats":{"phase":phase,"total":c.total.load(Relaxed),"count":c.count.load(Relaxed),"bytes":c.bytes.load(Relaxed),"reused":c.reused.load(Relaxed),"checked":c.checked.load(Relaxed),"workers":c.workers.load(Relaxed),"success":c.complete.load(Relaxed),"failed":c.failed.load(Relaxed),"skipped":c.skipped.load(Relaxed),"rows":rows,"offset":start,"size":log.len()}});
  drop(log);
  show(&web,data)
  }
+ "manifestSave" if !running && ctl.can_export()=>{
+ let c=ctl.clone();thread::spawn(move||{
+ let ext=match v["algorithm"].as_str(){Some("SHA-256")=>"sha256",Some("SHA-512")=>"sha512",Some("BLAKE3")=>"b3",Some("MD5")=>"md5", _=>"txt"};
+ if let Some(path)=rfd::FileDialog::new().set_file_name(format!("checksums.{ext}")).save_file(){
+ let r=export_manifest(&c,&path);
+ let _=proxy.send_event(Msg::Js(json!({"warn":match r{Ok(_)=>"Checksum list saved".to_owned(),Err(e)=>e.to_string()}})));
+ }
+ });}
  "save" if !running=>{
  let c=ctl.clone();thread::spawn(move||{
  if let Some(path)=rfd::FileDialog::new().set_file_name("Hikyaku-report.json").save_file(){

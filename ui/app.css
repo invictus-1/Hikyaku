@@ -383,6 +383,24 @@ h3 {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#queue {width: min(630px, 94vw)}
+#queueRows {max-height: 46vh; overflow: auto}
+#queue .item {min-height: 66px}
+#queue .item button {margin-left: 5px; padding: 0 10px}
+#queueState, .recoveryHelp summary {color: var(--accent); font-weight: 600}
+.recoveryHelp {margin: 13px 0; font-size: 13px}
+.recoveryHelp summary {cursor: pointer}
+#queue .end, #details .end {flex-wrap: wrap}
+#queueProgress, #queueOpen.waiting {color: var(--accent)}
+#queueOpen.waiting {border-bottom-color: var(--accent)}
+#listName {user-select: text}
+#enqueue {padding: 0 11px}
+@media(max-width: 715px) {
+  .tabs {gap: 10px}
+  .tabs button {padding: 0 3px}
+  #queueOpen .icon, #recovery .icon, #enqueue .icon {display: none}
+  #progress footer #summary {max-width: 175px}
+}
 #details {
   width: min(690px, 94vw);
 }

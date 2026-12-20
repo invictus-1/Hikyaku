@@ -148,4 +148,90 @@ for (const cut of [false,true]) {
   assert(!by("updates").open);
   w.close();
 }
-console.log("Window tests passed: pause and stop, updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");
+{
+  const {w,by,messages}=launch();
+  w.document.querySelector('[data-mode="test"]').click();
+  w.receive({add:["D:\\input"]});
+  by("importList").click();
+  assert.deepEqual(messages.at(-1),{cmd:"pick",kind:"manifest"});
+  w.receive({manifest:"D:\\checksums.sha256"});
+  assert.equal(by("algorithm").value,"SHA-256");
+  assert.equal(by("listName").textContent,"checksums.sha256");
+  assert(by("expected").hidden);
+  by("go").click();
+  const start=messages.find(v=>v.cmd==="start");
+  assert.equal(start.job.mode,"test");
+  assert.equal(start.manifest,"D:\\checksums.sha256");
+  w.receive({done:true,clean:true,exportable:true});
+  by("report").click();
+  assert(!by("exportList").hidden);
+  by("exportList").click();
+  assert.deepEqual(messages.at(-1),{cmd:"manifestSave",algorithm:"SHA-256"});
+  by("details").close();
+  by("again").click();
+  assert(!by("expected").hidden && by("listName").hidden);
+  w.close();
+}
+for(const result of ["pass","stop","hold","skipped","error"]) {
+  const {w,by,messages}=launch();
+  const starts=()=>messages.filter(v=>v.cmd==="start");
+  for (const [i,name] of ["first","second","third"].entries()) {
+    w.receive({add:["D:\\in\\"+name]});
+    w.receive({dest:"D:\\out\\"+name});
+    by("workers").value=i+1;
+    by("algorithm").value=i===1 ? "SHA-256" : "BLAKE3";
+    by("enqueue").click();
+  }
+  assert.equal(starts().length,0);
+  by("queueOpen").click();
+  by("queueRows").querySelector('[aria-label="Down · copy 1"]').click();
+  by("queueRows").querySelector('[aria-label="Remove · copy 3"]').click();
+  assert.equal(by("queueRows").children.length,2);
+  by("runQueue").click();
+  assert.equal(starts().length,1);
+  assert.equal(starts()[0].job.sources[0],"D:\\in\\second");
+  assert.equal(starts()[0].job.workers,2);
+  assert.equal(starts()[0].job.algorithm,"SHA-256");
+  if(result==="hold"){
+    by("queueProgress").click();
+    by("holdQueue").click();
+    by("queueClose").click();
+  } else if(result==="stop"){
+    by("cancel").click();
+    by("approve").click();
+  }
+  w.receive({done:true,clean:result!=="skipped",error:result==="error"?"Lost access":null});
+  if(result==="pass"){
+    assert.equal(starts().length,2);
+    const headline=by("headline").textContent;
+    w.receive({generation:1,stats:{phase:["","stale"]}});
+    assert.equal(by("headline").textContent,headline);
+  } else {
+    assert.equal(starts().length,1);
+    by("queueProgress").click();
+    assert.equal(by("queueRows").children.length,1);
+    by("runQueue").click();
+  }
+  assert.equal(starts()[1].job.destination,"D:\\out\\first");
+  assert.equal(starts()[1].job.workers,1);
+  assert(!starts()[1].fromExplorer);
+  w.close();
+}
+{
+  const {w,by,messages}=launch();
+  w.receive({add:fixture.paste});
+  w.receive({dest:fixture.dest});
+  by("algorithm").value="Off";
+  by("enqueue").click();
+  by("algorithm").value="BLAKE3";
+  by("conflict").value="newer";
+  by("enqueue").click();
+  w.document.querySelector('[data-mode="move"]').click();
+  assert(by("enqueue").hidden);
+  by("enqueue").click();
+  by("queueOpen").click();
+  assert.equal(by("queueRows").children.length,0);
+  assert(!messages.some(v=>v.cmd==="start"));
+  w.close();
+}
+console.log("Window tests passed: manifests, copy queue, pause and stop, updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");

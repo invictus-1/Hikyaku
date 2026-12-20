@@ -10,6 +10,13 @@ fn wide(p: &Path) -> Vec<u16> {
 }
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|a| a == "--storage") {
+        for root in args.iter().skip(2) {
+            let kind = unsafe { disk_kind(wide(Path::new(root)).as_ptr()) };
+            println!("{root} {kind}");
+        }
+        return;
+    }
     let (kind, src, dest) = (&args[1], Path::new(&args[2]), Path::new(&args[3]));
     let root = Path::new("local").canonicalize().unwrap();
     for p in [src, dest] {

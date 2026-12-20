@@ -359,7 +359,7 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
         c.count.fetch_add(1, Relaxed);
         remaining.push((i, item))
     }
-    dispatch(&job, c, &remaining, Some(&journal))?;
+    dispatch(&job, c, &remaining, Some(&journal), None)?;
     Ok(start.elapsed())
 }
 
