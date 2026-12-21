@@ -45,6 +45,20 @@ def exercise(page, theme):
     key("Enter")
     assert page.get_by_role("dialog", name="Check for updates").is_visible()
     fits("#updates")
+    assert page.evaluate("messages.at(-1).cmd") == "refreshUpdates"
+    state = dict(version="0.2.0", automatic=False, reminders=False, checked=0,
+                 storageError="Unrecognized update settings. The saved record was left intact.")
+    receive(dict(updates=state))
+    assert page.get_by_role("alert").is_visible()
+    assert page.locator("#autoCheck").is_disabled() and page.locator("#remind").is_disabled()
+    fits("#updates")
+    tab_to("checkNow")
+    key("Enter")
+    assert page.evaluate("messages.at(-1).cmd") == "check"
+    receive(dict(updates=dict(state, checked=172800, latest="0.3.0", newer=True)))
+    assert page.get_by_role("button", name="View release").is_visible()
+    assert "0.3.0" in page.locator("#releaseStatus").inner_text()
+    fits("#updates")
     key("Escape")
     assert active() == "updatesOpen"
     key("Escape")

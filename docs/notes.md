@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Update preferences across windows
+
+**Issue** · A settings read or parse failure previously enabled both defaults. A second running window could also write its old switch values when finishing a check. Only an absent registry value now receives first-run defaults. Invalid data stays intact. A failed save pauses automatic checks and reminders in that window until the update panel is reopened. Manual checks remain available.
+
+**Shared settings** · Each window changes only the switch the user selected. A short [Windows mutex](../src/update_store.rs) coordinates settings reads and writes in the same session, including the daily reminder decision. Network requests and browser launches happen outside the lock. A newer request takes precedence over a late response. Other windows reread preferences before showing a notice and on opening the update panel. Close older builds before switching versions.
+
+**Evidence** · The [offline tests](../src/updates.rs) used a copy of the first preview's settings format in memory. Both opt-outs survived a manual check and a simulated restart. Other cases covered two windows, out-of-order responses, a withdrawn release, five unreadable or incompatible records, write failure, offline checks, future and expired dates, busy-desktop suppression and the shared daily limit. A separate native test verified mutex contention and release on two threads without reading or writing the registry. The hidden WebView2 test passed at 150% scaling. All 19 keyboard and display configurations kept the manual check accessible while automatic settings were paused.
+
+**Remaining trial** · The live GitHub check returned no stable version. Once distribution is approved and a stable release exists, use an older verified build on an isolated Windows account. Confirm that a manual check finds that version, turn reminders on and minimize the window. Copy a disposable file in Explorer and verify one non-activating notice. Cut another disposable file without pasting and check for no duplicate. Restart the app and confirm the cooldown persists. Check that the new build no longer offers the installed version. No stable release, real clipboard event or live account upgrade was used for this batch.
+
 ## 21 December 2026 · Windows accessibility and older jobs
 
 **Native window** · An isolated WebView2 loaded the embedded page in a hidden 774 × 584 window at 150% scaling. The test used a fresh profile, requested renderer accessibility and intercepted page commands without dispatching transfers, changing preferences or listening for pastes. It selected Pine, Dusk and Snow and opened the update dialog in each theme. Windows UI Automation saw 14 expected controls across Settings, conflict review, stopped progress and Recovery. The stopped progress bar exposed a value of zero on a 0–100 range.

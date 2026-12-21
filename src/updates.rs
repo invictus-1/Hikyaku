@@ -75,8 +75,11 @@ fn fetch() -> Response {
     parse(code, &bytes[..count as usize])
 }
 
+#[path = "update_store.rs"]
+mod store;
+use store::{Settings, Store};
 #[derive(Serialize, Deserialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 struct Preferences {
     automatic: bool,
     reminders: bool,
@@ -84,6 +87,8 @@ struct Preferences {
     attempted: u64,
     reminded: u64,
     latest: String,
+    #[serde(default)]
+    request: u64,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -94,6 +99,7 @@ impl Default for Preferences {
             attempted: 0,
             reminded: 0,
             latest: String::new(),
+            request: 0,
         }
     }
 }
@@ -106,45 +112,153 @@ impl Preferences {
     fn should_check(&self, t: u64) -> bool {
         self.automatic && (t < self.attempted || t - self.attempted >= DAY)
     }
+    fn current(&self, t: u64) -> bool {
+        self.checked > 0 && t.checked_sub(self.checked).is_some_and(|age| age < 7 * DAY)
+    }
     fn reminder_current(&self, t: u64) -> bool {
-        self.reminders
-            && self.newer()
-            && self.checked > 0
-            && t.checked_sub(self.checked).is_some_and(|age| age < 7 * DAY)
+        self.reminders && self.newer() && self.current(t)
     }
     fn should_remind(&self, t: u64) -> bool {
         self.reminder_current(t) && t.saturating_sub(self.reminded) >= DAY
     }
 }
+
 pub struct Updates {
     prefs: Preferences,
-    busy: bool,
+    pending: Option<u64>,
     error: Option<&'static str>,
+    storage_error: Option<&'static str>,
     pub wake: Instant,
 }
-impl Updates {
-    pub fn new(key: Option<&RegKey>, proxy: EventLoopProxy<Msg>) -> Self {
-        let _ = PROXY.set(Mutex::new(proxy));
-        let prefs = key
-            .and_then(|k| k.get_value::<String, _>(PREF).ok())
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_default();
+
+impl Default for Updates {
+    fn default() -> Self {
         Self {
-            prefs,
-            busy: false,
+            prefs: Preferences::default(),
+            pending: None,
             error: None,
+            storage_error: None,
             wake: Instant::now() + Duration::from_secs(3600),
         }
     }
-    fn save(&mut self, key: Option<&RegKey>) {
-        if key.is_none_or(|k| k.set_value(PREF, &json!(self.prefs).to_string()).is_err()) {
-            self.error = Some("Could not save update settings for this Windows account.")
-        }
+}
+
+enum Action<'a> {
+    Command(&'a str, &'a Value),
+    Finished(Response),
+}
+
+impl Updates {
+    pub fn new(proxy: EventLoopProxy<Msg>) -> Self {
+        let _ = PROXY.set(Mutex::new(proxy));
+        Self::default()
     }
-    pub fn state(&self) -> Value {
+    fn state(&self, t: u64) -> Value {
         let p = &self.prefs;
         json!({"updates":{"version":VERSION,"automatic":p.automatic,"reminders":p.reminders,
-            "latest":p.latest,"newer":p.newer(),"checked":p.checked,"busy":self.busy,"error":self.error}})
+            "latest":p.latest,"newer":p.current(t) && p.newer(),"stale":p.checked!=0 && !p.current(t),
+            "checked":p.checked,"busy":self.pending.is_some(),"error":self.error,
+            "storageError":self.storage_error}})
+    }
+    fn pause_automatic(&mut self, message: &'static str) {
+        self.storage_error = Some(message);
+        self.prefs.automatic = false;
+        self.prefs.reminders = false;
+    }
+    // Reload under the shared guard before each decision. An older window
+    // must never restore a switch that another window just turned off.
+    fn apply<S: Store>(
+        &mut self,
+        store: Result<S, &'static str>,
+        action: Action<'_>,
+        t: u64,
+        notify: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        // A failed write (including opting out) must not be silently undone
+        // by the next file event or network completion. Retry on panel reopen.
+        let store = match (self.storage_error, &action) {
+            (_, Action::Command("refreshUpdates", _)) => store,
+            (Some(error), _) => Err(error),
+            _ => store,
+        };
+        let mut store = store.and_then(|s| {
+            self.prefs = Preferences::load(&s)?;
+            self.storage_error = None;
+            Ok(s)
+        });
+        if let Err(e) = &store {
+            self.pause_automatic(e);
+        }
+        let manual = matches!(&action, Action::Command("check", _));
+        let mut dirty = false;
+        let mut start = false;
+        match action {
+            Action::Finished(result) => {
+                let Some(request) = self.pending.take() else {
+                    return false;
+                };
+                if store.is_ok() && request != self.prefs.request {
+                    self.error = None;
+                    return false;
+                }
+                match result {
+                    Ok(number) => {
+                        self.prefs.latest = number;
+                        self.prefs.checked = t;
+                        self.error = None;
+                        dirty = true;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            Action::Command(cmd, v) => {
+                if cmd == "prefs" && store.is_ok() {
+                    if let Some(on) = v["automatic"].as_bool() {
+                        self.prefs.automatic = on;
+                        dirty = true;
+                    }
+                    if let Some(on) = v["reminders"].as_bool() {
+                        self.prefs.reminders = on;
+                        dirty = true;
+                    }
+                }
+                if cmd == "file"
+                    && self.pending.is_none()
+                    && self.prefs.should_remind(t)
+                    && notify(&self.prefs.latest)
+                {
+                    self.prefs.reminded = t;
+                    dirty = true;
+                }
+                if self.pending.is_none()
+                    && (manual || matches!(cmd, "tick" | "prefs") && self.prefs.should_check(t))
+                {
+                    use std::sync::atomic::{AtomicU32, Ordering};
+                    static NEXT: AtomicU32 = AtomicU32::new(1);
+                    let request = ((std::process::id() as u64) << 32)
+                        | NEXT.fetch_add(1, Ordering::Relaxed) as u64;
+                    self.error = None;
+                    self.pending = Some(request);
+                    self.prefs.request = request;
+                    self.prefs.attempted = t;
+                    start = true;
+                    dirty = true;
+                }
+            }
+        }
+        if dirty
+            && let Ok(s) = store.as_mut()
+            && s.write(&json!(self.prefs).to_string()).is_err()
+        {
+            self.pause_automatic(
+                "Could not save your change. Reopen this panel to check saved settings.",
+            );
+            if start && !manual {
+                self.pending = None;
+                return false;
+            }
+        }
+        start
     }
     pub fn handle(
         &mut self,
@@ -153,77 +267,59 @@ impl Updates {
         key: Option<&RegKey>,
         proxy: EventLoopProxy<Msg>,
     ) -> Value {
-        // Repeated copy events on a busy desktop must not postpone the
-        // scheduled release check indefinitely.
         if cmd == "tick" {
             self.wake = Instant::now() + Duration::from_secs(3600);
         }
         let t = now();
-        match cmd {
-            "prefs" => {
-                self.prefs.automatic = v["automatic"] == true;
-                self.prefs.reminders = v["reminders"] == true;
-                self.save(key);
+        if cmd == "releases" {
+            if !unsafe { release_page() } {
+                self.error = Some("Could not open your browser.");
             }
-            "releases" => {
-                if !unsafe { release_page() } {
-                    self.error = Some("Could not open your browser.")
-                }
-            }
-            "file" if self.prefs.should_remind(t) => {
-                let title: Vec<u16> = self.prefs.latest.encode_utf16().chain([0]).collect();
-                if unsafe { show_update(title.as_ptr()) } {
-                    self.prefs.reminded = t;
-                    self.save(key);
-                }
-            }
-            _ => (),
+            return self.state(t);
         }
-        // Clipboard events never start a network request.
-        if !self.busy
-            && (cmd == "check" || matches!(cmd, "tick" | "prefs") && self.prefs.should_check(t))
-        {
-            self.error = None;
-            self.busy = true;
-            self.prefs.attempted = t;
-            self.save(key);
-            if std::thread::Builder::new()
+        let start = self.apply(
+            Settings::acquire(key),
+            Action::Command(cmd, v),
+            t,
+            |number| {
+                let title: Vec<u16> = number.encode_utf16().chain([0]).collect();
+                unsafe { show_update(title.as_ptr()) }
+            },
+        );
+        if start
+            && std::thread::Builder::new()
                 .spawn(move || {
                     let _ = proxy.send_event(Msg::Checked(fetch()));
                 })
                 .is_err()
-            {
-                self.busy = false;
-                self.error = Some("Could not start update check.");
-            }
+        {
+            self.pending = None;
+            self.error = Some("Could not start update check.");
         }
         self.arm();
-        self.state()
+        self.state(t)
     }
     fn arm(&mut self) {
         let t = now();
-        // A reminder just shown is in cooldown. Disarm the clipboard
-        // listener but keep that notice until dismissal or expiry.
         if !self.prefs.reminder_current(t) {
             unsafe { dismiss_reminder() };
         }
-        if !unsafe { listen_updates(self.prefs.should_remind(t), file_selection) } {
+        let due = self.pending.is_none() && self.prefs.should_remind(t);
+        if !unsafe { listen_updates(due, file_selection) } {
             self.error = Some("File reminders are unavailable. Check manually in Settings.");
         }
     }
     pub fn finish(&mut self, result: Response, key: Option<&RegKey>) -> Value {
-        self.busy = false;
-        match result {
-            Ok(number) => {
-                self.prefs.latest = number;
-                self.prefs.checked = now();
-                self.error = None;
-                self.save(key);
-            }
-            Err(e) => self.error = Some(e),
+        let t = now();
+        let previous = self.prefs.latest.clone();
+        self.apply(Settings::acquire(key), Action::Finished(result), t, |_| {
+            false
+        });
+        if self.prefs.latest != previous {
+            unsafe { dismiss_reminder() };
         }
         self.arm();
-        self.state()
+        self.state(t)
     }
 }
 #[cfg(test)]
@@ -237,6 +333,163 @@ mod tests {
         UI::{HiDpi::*, WindowsAndMessaging::*},
     };
     static DESKTOP: Mutex<()> = Mutex::new(());
+    #[derive(Default)]
+    struct Memory {
+        record: Option<String>,
+        read_only: bool,
+    }
+    impl Store for &mut Memory {
+        fn read(&self) -> std::io::Result<String> {
+            self.record
+                .clone()
+                .ok_or(std::io::ErrorKind::NotFound.into())
+        }
+        fn write(&mut self, value: &str) -> std::io::Result<()> {
+            if self.read_only {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            self.record = Some(value.to_owned());
+            Ok(())
+        }
+    }
+    fn silent(u: &mut Updates, db: &mut Memory, action: Action<'_>, t: u64) -> bool {
+        u.apply(Ok(db), action, t, |_| panic!("Unexpected notification"))
+    }
+    fn cmd(name: &str) -> Action<'_> {
+        Action::Command(name, &Value::Null)
+    }
+    const T: u64 = 100 * DAY;
+    #[test]
+    fn legacy_settings_survive_manual_checks_and_restart() {
+        // First preview format, before cross-window request IDs.
+        let original = r#"{"automatic":false,"reminders":false,"checked":0,"attempted":0,"reminded":0,"latest":""}"#;
+        let mut db = Memory {
+            record: Some(original.into()),
+            ..Default::default()
+        };
+        let mut app = Updates::default();
+        assert!(!silent(&mut app, &mut db, cmd("tick"), T));
+        assert_eq!(db.record.as_deref(), Some(original));
+        assert!(silent(&mut app, &mut db, cmd("check"), T));
+        assert!(!silent(&mut app, &mut db, cmd("check"), T));
+        let release = parse(
+            200,
+            br#"{"draft":false,"prerelease":false,"tag_name":"v99.0.0"}"#,
+        );
+        silent(&mut app, &mut db, Action::Finished(release), T);
+        let mut reopened = Updates::default();
+        assert!(!silent(&mut reopened, &mut db, cmd("tick"), T + DAY));
+        assert!(!reopened.prefs.automatic && !reopened.prefs.reminders);
+        assert_eq!(reopened.state(T + DAY)["updates"]["newer"], true);
+        assert!(!silent(&mut reopened, &mut db, cmd("file"), T + DAY));
+        for t in [T - 1, T + 7 * DAY] {
+            let state = reopened.state(t);
+            assert_eq!(state["updates"]["stale"], true);
+            assert_eq!(state["updates"]["newer"], false);
+        }
+    }
+    #[test]
+    fn unknown_records_never_trigger_automatic_checks_or_get_overwritten() {
+        for data in [
+            "{",
+            "{}",
+            r#"{"reminders":false}"#,
+            r#"{"automatic":false,"reminders":true,"checked":1,"attempted":1,"reminded":0,"latest":"invalid"}"#,
+            r#"{"automatic":false,"reminders":true,"checked":1,"attempted":1,"reminded":0,"latest":"","future":1}"#,
+        ] {
+            let mut db = Memory {
+                record: Some(data.into()),
+                ..Default::default()
+            };
+            let mut u = Updates::default();
+            assert!(!silent(&mut u, &mut db, cmd("tick"), T));
+            assert!(u.storage_error.is_some());
+            assert!(silent(&mut u, &mut db, cmd("check"), T));
+            silent(&mut u, &mut db, Action::Finished(Ok("99.0.0".into())), T);
+            assert_eq!(u.state(T)["updates"]["newer"], true);
+            assert!(!silent(&mut u, &mut db, cmd("file"), T));
+            assert!(!u.prefs.automatic && !u.prefs.reminders);
+            assert_eq!(db.record.as_deref(), Some(data));
+        }
+    }
+    #[test]
+    fn two_windows_preserve_both_switches_and_ignore_late_responses() {
+        let (mut a, mut b, mut db) = (Updates::default(), Updates::default(), Memory::default());
+        assert!(silent(&mut a, &mut db, cmd("tick"), T));
+        assert!(!silent(&mut b, &mut db, cmd("tick"), T));
+        silent(
+            &mut b,
+            &mut db,
+            Action::Command("prefs", &json!({"reminders":false})),
+            T,
+        );
+        silent(
+            &mut a,
+            &mut db,
+            Action::Command("prefs", &json!({"automatic":false})),
+            T,
+        );
+        assert!(silent(&mut b, &mut db, cmd("check"), T));
+        silent(&mut b, &mut db, Action::Finished(parse(404, b"")), T + 1);
+        let before = db.record.clone();
+        silent(
+            &mut a,
+            &mut db,
+            Action::Finished(Ok("99.0.0".into())),
+            T + 2,
+        );
+        assert_eq!(db.record, before);
+        assert_eq!(a.prefs.checked, T + 1);
+        assert!(a.prefs.latest.is_empty());
+        assert!(!a.prefs.automatic && !a.prefs.reminders);
+        assert!(!silent(&mut a, &mut db, cmd("file"), T + 3));
+    }
+    #[test]
+    fn busy_desktop_cooldown_offline_and_withdrawn_release() {
+        let (mut a, mut b, mut db) = (Updates::default(), Updates::default(), Memory::default());
+        assert!(silent(&mut a, &mut db, cmd("tick"), T));
+        silent(&mut a, &mut db, Action::Finished(Ok("99.0.0".into())), T);
+        let mut attempts = 0;
+        for shown in [false, true] {
+            assert!(!a.apply(Ok(&mut db), cmd("file"), T, |v| {
+                attempts += 1;
+                assert_eq!(v, "99.0.0");
+                shown
+            }));
+            assert_eq!(a.prefs.reminded, if shown { T } else { 0 });
+        }
+        assert_eq!(attempts, 2);
+        assert!(!silent(&mut b, &mut db, cmd("file"), T + DAY - 1));
+        assert!(silent(&mut b, &mut db, cmd("tick"), T + DAY));
+        assert!(!silent(&mut b, &mut db, cmd("file"), T + DAY));
+        silent(&mut b, &mut db, Action::Finished(parse(0, b"")), T + DAY);
+        assert!(b.error.is_some());
+        assert_eq!(b.prefs.checked, T);
+        assert!(b.prefs.should_remind(T + DAY));
+        assert!(silent(&mut b, &mut db, cmd("check"), T + DAY));
+        silent(&mut b, &mut db, Action::Finished(parse(404, b"")), T + DAY);
+        assert!(!silent(&mut a, &mut db, cmd("file"), T + DAY));
+        assert!(a.prefs.latest.is_empty());
+    }
+    #[test]
+    fn write_failure_stays_paused_and_manual_check_still_works() {
+        let mut db = Memory {
+            read_only: true,
+            ..Default::default()
+        };
+        let mut u = Updates::default();
+        assert!(!silent(&mut u, &mut db, cmd("tick"), T));
+        assert!(u.storage_error.is_some());
+        assert!(silent(&mut u, &mut db, cmd("check"), T));
+        silent(&mut u, &mut db, Action::Finished(Ok("99.0.0".into())), T);
+        assert_eq!(u.prefs.latest, "99.0.0");
+        assert!(!silent(&mut u, &mut db, cmd("file"), T));
+        assert!(!silent(&mut u, &mut db, cmd("tick"), T + DAY));
+        assert!(db.record.is_none());
+        db.read_only = false;
+        assert!(!silent(&mut u, &mut db, cmd("refreshUpdates"), T + DAY));
+        assert!(u.storage_error.is_none());
+    }
     unsafe extern "C" {
         fn prepare_update(monitor: HMONITOR, version: *const u16) -> HWND;
         fn test_update_sample(monitor: HMONITOR, dpi: u32) -> HWND;
@@ -339,9 +592,8 @@ mod tests {
                             latest: "99.0.0".into(),
                             ..Default::default()
                         },
-                        busy: false,
-                        error: None,
                         wake: Instant::now(),
+                        ..Default::default()
                     };
                     updates.arm();
                     assert_ne!(IsWindow(alert), 0, "cooldown closed its own notice");
@@ -398,15 +650,18 @@ mod tests {
                     checked: now(),
                     ..Default::default()
                 },
-                busy: false,
-                error: None,
-                wake: Instant::now() + Duration::from_secs(3600),
+                ..Default::default()
             };
             let wake = updates.wake;
-            updates.handle("file", &Value::Null, None, event_loop.create_proxy());
+            let mut db = Memory {
+                record: Some(json!(updates.prefs).to_string()),
+                ..Default::default()
+            };
+            assert!(!silent(&mut updates, &mut db, cmd("file"), now()));
+            updates.arm();
             assert_eq!(updates.wake, wake);
             assert_eq!(updates.prefs.reminded, 0);
-            assert!(!updates.busy && updates.error.is_none());
+            assert!(updates.pending.is_none() && updates.error.is_none());
             for dpi in [96, 144] {
                 let start = Instant::now();
                 let popup = test_update_sample(monitor, dpi);

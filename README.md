@@ -54,7 +54,9 @@ Open **Settings → Check for updates** to see the installed version, last succe
 
 Daily checks and file reminders are on by default and can be switched off separately. While open or minimized, Hikyaku checks the public GitHub API over HTTPS. When an update is available, copying or cutting files can show a six-second reminder in the lower-right corner of the active monitor, at most once a day. Click the notice to view releases or use × to dismiss it.
 
-Turning reminders off closes an active automatic notice immediately. A manual preview stays available. Hikyaku suppresses automatic notices when the saved check is at least a week old or dated in the future.
+Turning reminders off closes an active automatic notice in that window. A manual preview stays available. Windows running this version in the same session share both switches and the daily reminder limit. Opening the update panel refreshes the saved choices. A check dated in the future or at least seven days old is marked expired and cannot trigger a reminder.
+
+If Hikyaku cannot read or save the settings, automatic checks and reminders pause in that window. **Check now** still works. Reopen the update panel to retry reading the saved choices. If an earlier settings record is damaged or incompatible, Hikyaku leaves it intact.
 
 Use **Preview** to try a labelled sample without changing your reminder schedule or opening a browser. Windows can suppress it during full-screen use. The reminder checks for the Windows file clipboard format without reading file names or contents. A copy or cut never triggers a network request. Closing Hikyaku stops both features. There is no background service or startup entry.
 

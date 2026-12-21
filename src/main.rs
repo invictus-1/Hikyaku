@@ -127,7 +127,7 @@ fn main() {
         .create_subkey("Software\\Hikyaku")
         .ok()
         .map(|r| r.0);
-    let mut updates = updates::Updates::new(settings.as_ref(), proxy.clone());
+    let mut updates = updates::Updates::new(proxy.clone());
     let args = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
@@ -163,7 +163,7 @@ fn main() {
  Event::UserEvent(Msg::Cmd(v))=>{
  match v["cmd"].as_str().unwrap_or(""){
  "previewReminder"=>if !updates::preview() {warn(&web,"Windows is busy or a reminder is already visible. Try again later.")},
- cmd @ ("check"|"prefs"|"releases")=>show(&web,updates.handle(cmd,&v,settings.as_ref(),proxy)),
+ cmd @ ("check"|"prefs"|"releases"|"refreshUpdates")=>show(&web,updates.handle(cmd,&v,settings.as_ref(),proxy)),
  "ready"=>{
  eprintln!("Hikyaku ready");
  let theme=settings.as_ref().and_then(|k|k.get_value::<String,_>("Theme").ok()).unwrap_or_default();

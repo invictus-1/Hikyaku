@@ -55,6 +55,6 @@
 - [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI. [Hidden WebView2 and Windows UI Automation](docs/notes.md#21-december-2026--windows-accessibility-and-older-jobs) passed at 150%. Keyboard checks passed at 100%, 150% and 200%. A visible screen reader trial and a clean Windows account trial through upgrade and rollback remain.
 - [x] Add [checksum manifest import and export](README.md#portable-checksum-lists), [queue controls](README.md#copy-queue) and [clearer recovery instructions](docs/safety.md#after-an-interruption).
 - [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback. [Local package checks and rollback](docs/preview.md) are documented. SDK terms, project licensing, a signing certificate and public release checks remain open.
-- [ ] Test the update reminder against a real stable release from an older build. Keep installation user-initiated.
+- [ ] Test the update reminder against a real stable release from an older build. [Offline upgrade and reminder tests](docs/notes.md#21-december-2026--update-preferences-across-windows) passed. The public endpoint still has no stable release. Keep installation user-initiated.
 
 **Exit criteria** · All safety blockers are closed. Each supported feature has passing evidence in the [notes](docs/notes.md), with remaining limitations in the release notes.

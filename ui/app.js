@@ -94,18 +94,22 @@ function theme(t) {
     });
 }
 by("gear").onclick = () => by("settings").showModal();
-by("updatesOpen").onclick = () => by("updates").showModal();
+by("updatesOpen").onclick = () => {
+  by("updates").showModal();
+  send("refreshUpdates");
+};
 by("updatesClose").onclick = () => by("updates").close();
 by("checkNow").onclick = () => send("check");
 by("previewReminder").onclick = () => send("previewReminder");
 by("viewRelease").onclick = () => send("releases");
-by("autoCheck").onchange = by("remind").onchange = () => send("prefs", {
-  automatic: by("autoCheck").checked,
-  reminders: by("remind").checked,
-});
+by("autoCheck").onchange = () => send("prefs", {automatic: by("autoCheck").checked});
+by("remind").onchange = () => send("prefs", {reminders: by("remind").checked});
 function updateSettings(u) {
   by("autoCheck").checked = u.automatic;
   by("remind").checked = u.reminders;
+  by("autoCheck").disabled = by("remind").disabled = !!u.storageError;
+  by("settingsWarning").hidden = !u.storageError;
+  text("settingsWarning", u.storageError ? u.storageError + " Automatic checks and reminders are paused." : "");
   by("checkNow").disabled = u.busy;
   text("installed", "Hikyaku " + u.version + " · Installed");
   text("checkNow", u.busy ? "Checking…" : "Check now");
@@ -113,10 +117,12 @@ function updateSettings(u) {
   by("updatesOpen").classList.toggle("available", u.newer);
   text("updatesOpen", u.newer ? "Update available" : "Check for updates");
   text("releaseStatus", u.busy ? "Checking GitHub Releases…" :
-    u.error || (u.newer ? "Version " + u.latest + " is available." :
+    u.error || (u.stale ? "Saved result expired. Check again for the latest version." :
+    u.newer ? "Version " + u.latest + " is available." :
     !u.checked ? "Ready to check GitHub Releases." :
     !u.latest ? "No public stable release found." : "You’re up to date."));
-  text("lastCheck", u.checked ? "Last checked " + new Date(u.checked * 1000).toLocaleString() : "");
+  const checked = new Date(u.checked * 1000);
+  text("lastCheck", u.checked && Number.isFinite(checked.getTime()) ? "Last successful check " + checked.toLocaleString() : "");
 }
 by("shell").onchange = (e) => {
   const setting = e.target.value;

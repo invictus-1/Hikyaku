@@ -141,6 +141,10 @@ fn hidden_webview() {
             check(by("settings").scrollWidth<=by("settings").clientWidth,"Settings clipped");
             by("updatesOpen").click();
             check(by("updates").open && by("updates").scrollWidth<=by("updates").clientWidth,"Updates clipped");
+            receive({updates:{automatic:false,reminders:false,version:"0.2.0",checked:0,
+                storageError:"Unrecognized update settings. The saved record was left intact."}});
+            check(!by("settingsWarning").hidden && by("remind").disabled && !by("checkNow").disabled,"Opt-out");
+            check(by("updates").scrollWidth<=by("updates").clientWidth,"Warning clipped");
             by("updatesClose").click();
         }
     "#);
