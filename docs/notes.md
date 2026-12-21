@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Large transfers between two NVMe drives
+
+**Results** · The [1 GiB comparison](benchmark.md#one-1-gib-file) at `afbb340ca82b` ran five rotating rounds. Each output passed an independent SHA-256 comparison and a separate reread. Hikyaku had the lowest median in both modes on this workload. The range includes the slower final verified trial for each application. The small and mixed trials used an earlier helper and remain separate. TeraCopy led both of those verified workloads.
+
+**Audit** · The new [cross-drive audit](final-validation.md#5-storage-matrix) matched the original logs, paired tickets and destination volume. It regenerated the reference data and matched 30,000 small, 6,000 mixed and 25 large outputs. A linked file with multiple names now fails the benchmark inventory check. The default boot-time guard rejected the current session as expected. The recorded result used the explicit same-session option. A post-restart check and separate first-read measurements remain open.
+
+**Report** · Ten benchmark tests passed. All 36 interactive views agreed with the timing logs. The new chart worked offline in Chromium at 390, 720 and 1,180 pixels. The report generator checks for one helper per comparison, the five-position rotation and consistent media and cache conditions.
+
+**Upgrade trial** · Windows Sandbox returned `0x8007041D` on two launches. The guest trial produced no results. Windows denied live service and event log queries, so the failing dependency is unknown. The fresh-account upgrade and rollback remain open. No service, Windows feature, security or Explorer configuration was changed.
+
 ## 21 December 2026 · Recovery history and upgrade tests
 
 **Recovery** · The first page includes unfinished jobs even when they predate all five recent completed transfers. Additional pages load older verified jobs. Filters and search apply to loaded records. A locked or damaged job can appear as unavailable without hiding the rest. Confirmation shows all selected sources and the destination. A BLAKE3 digest of the reviewed journal binds each desktop action to that record. A stale review stops before file work begins.

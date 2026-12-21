@@ -102,11 +102,11 @@ def manifest(root):
             if stat.S_ISDIR(info.st_mode):
                 data[key] = None
                 pending.append(p)
-            elif stat.S_ISREG(info.st_mode):
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 with p.open("rb") as f:
                     data[key] = (info.st_size, hashlib.file_digest(f, "sha256").hexdigest())
             else:
-                raise ValueError(f"Unsupported entry in fixture: {key}")
+                raise ValueError(f"Unexpected link or unsupported fixture entry: {key}")
     return data
 
 

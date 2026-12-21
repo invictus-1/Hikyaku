@@ -4,7 +4,7 @@
 
 **23 of 29 items complete (79%)** · Safety 8/9 · Explorer and updates 7/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
 
-**Next goal · 80%** requires 24 completed items (83% rounded). The [final validation plan](docs/final-validation.md) groups the six remaining milestones. [Recovery and upgrade checks](docs/notes.md#21-december-2026--recovery-history-and-upgrade-tests) cover parts of those milestones. Only completed items count.
+**Next goal · 80%** requires 24 completed items (83% rounded). The [final validation plan](docs/final-validation.md) groups the six remaining milestones. [Cross-drive results and upgrade status](docs/notes.md#21-december-2026--large-transfers-between-two-nvme-drives) cover parts of those milestones. Only completed items count.
 
 **Post-restart audit** · [The 21 December checks passed](docs/notes.md#21-december-2026--post-restart-audit) for 62,061 benchmark and device outputs, six stopped partials, the Explorer fixture and seven sets of recovery tests. This is a separate release check. The earlier missing-file incident remains open.
 
@@ -46,7 +46,7 @@
   - [Small files and buffer reuse](docs/benchmark.md#verified-transfer-optimizations) added 57 warm trials and a separate read-only audit. The four-worker verified NVMe default stays in place.
 - [x] Test scheduling BLAKE3 on existing file workers. Retain the change for lower CPU time and peak working set on the mixed workload.
 - [x] Instrument setup, copying, flushing and verification separately. See [phase timings](docs/benchmark.md#verified-copy-phases).
-- [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations. The [25-run USB comparison](docs/benchmark.md#usb-comparison) covers a smaller warm workload on a second drive. [Two NVMe disks](docs/benchmark.md#two-nvme-drives) passed 50 warm trials for small and mixed files. Large cross-drive files, HDD, SMB and first-read measurements remain open.
+- [ ] Extend the same workload to a second drive, HDD, removable storage and SMB. Separate warm and cold cache observations. The [25-run USB comparison](docs/benchmark.md#usb-comparison) covers a smaller warm workload. [Two NVMe disks](docs/benchmark.md#two-nvme-drives) passed 50 small and mixed trials and a separate 25-run large-file comparison. HDD, SMB and first-read measurements remain open.
 - [x] Measure responsiveness while pausing and canceling large jobs. Compare worker policies across device types. [NVMe](docs/benchmark.md#small-device-trial) and [removable NTFS](docs/benchmark.md#removable-ntfs) trials passed with independent verification.
 
 **Exit criteria** · Publish medians, ranges, build identifiers and independent checksums. Label inconclusive results and slower cases. Compare equivalent verification settings.

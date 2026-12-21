@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -9,6 +10,7 @@ ENGINES = ("Off", "shell", "tera", "BLAKE3", "tera-verify")
 WORK = {"small": (1200, 9830400), "mixed": (240, 233656320), "large": (1, 1073741824)}
 USB = {"usb-mixed": (12, 4927488)}
 CROSS = {key: WORK[key] for key in ("small", "mixed")}
+CROSS_LARGE = {"large": WORK["large"]}
 FIELDS = ("seconds", "wall", "cpu_seconds", "peak_working_set", "check_seconds")
 
 
@@ -38,21 +40,33 @@ def validate(rows, workloads):
     return groups
 
 
-def chart_html(source, usb=False, cross=False):
+def chart_html(source, usb=False, cross=False, cross_large=False):
+    if sum((usb, cross, cross_large)) > 1:
+        raise ValueError("Choose one comparison")
     rows = [json.loads(line) for line in source.read_text(encoding="utf8").splitlines()]
-    groups = validate(rows, CROSS if cross else USB if usb else WORK)
-    if cross:
-        if len({r["helper"] for r in rows}) != 1 or any(
+    workloads = CROSS_LARGE if cross_large else CROSS if cross else USB if usb else WORK
+    if any(row["workload"] not in workloads for row in rows):
+        raise ValueError("Unexpected workload in comparison")
+    groups = validate(rows, workloads)
+    if cross or cross_large:
+        if len({r["helper"] for r in rows}) != 1 or not re.fullmatch("[0-9a-f]{64}", rows[0]["helper"]) or any(
             (r["cache"], r["source_media"], r["destination_media"]) != ("warm", "NVMe", "NVMe")
             for r in rows
         ):
             raise ValueError("Expected one helper and warm NVMe runs")
+        order = ["shell", "tera", "Off", "tera-verify", "BLAKE3"]
+        expected = [(i+1, engine) for i in range(5) for engine in order[i:] + order[:i]]
+        for work in workloads:
+            actual = [(r["trial"], r["engine"]) for r in rows if r["workload"] == work]
+            if actual != expected:
+                raise ValueError("Cross-drive rotation changed")
     template = Path(__file__).with_name("report.html").read_text(encoding="utf-8")
     scene = (ROOT / "assets/scene.svg").read_text(encoding="utf-8")
     result = template.replace("@SCENE@", scene).replace("@DATA@", json.dumps(groups, separators=(",", ":")))
-    if cross:
-        result = result.replace("@TITLE@", "Cross-drive comparison")
-        result = result.replace("@TOTAL@", "50 runs　·　36,000 files　·　5.67 GiB")
+    if cross or cross_large:
+        result = result.replace("@TITLE@", "Cross-drive large file" if cross_large else "Cross-drive comparison")
+        result = result.replace("@TOTAL@", "25 runs　·　25 files　·　25 GiB" if cross_large
+                                else "50 runs　·　36,000 files　·　5.67 GiB")
         result = result.replace("@DRIVES@", "NVMe to NVMe　·　Warm cache")
         result = result.replace("@CACHE@", " Copy-only completion may include buffered writes.")
     result = result.replace("@TITLE@", "USB transfer benchmark" if usb else "Windows transfer benchmark")
@@ -62,8 +76,8 @@ def chart_html(source, usb=False, cross=False):
     return result
 
 
-def render(source, output, usb=False, cross=False):
-    result = chart_html(source, usb, cross)
+def render(source, output, usb=False, cross=False, cross_large=False):
+    result = chart_html(source, usb, cross, cross_large)
     with output.open("x", encoding="utf-8", newline="\n") as f:
         f.write(result)
 
@@ -75,5 +89,6 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--usb", action="store_true", help="Render a small 25-run device comparison")
     mode.add_argument("--cross", action="store_true", help="Render the 50-run NVMe comparison")
+    mode.add_argument("--cross-large", action="store_true", help="Render the 25-run 1 GiB NVMe comparison")
     args = parser.parse_args()
-    render(args.source, args.output, args.usb, args.cross)
+    render(args.source, args.output, args.usb, args.cross, args.cross_large)

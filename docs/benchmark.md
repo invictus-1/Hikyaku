@@ -2,6 +2,28 @@
 
 ## Two NVMe drives
 
+### One 1 GiB file
+
+[Interactive chart](cross-large.html) · [All 25 trials](cross-large.jsonl) · [Reproduction steps](#cross-volume-validation-plan)
+
+On 21 December 2026, Hikyaku had the lowest median operation time for both copy-only and BLAKE3 verification on this workload. It took 15% less time than Windows Shell and 34% less than TeraCopy for a copy, and 34% less than TeraCopy with verification. Windows Shell has no equivalent read-back phase in this test.
+
+| Mode | Median (range), s | Median launch to exit, s | Median CPU time, s |
+| --- | ---: | ---: | ---: |
+| Hikyaku copy | **0.781** (0.712–0.993) | 0.827 | 1.313 |
+| Windows Shell copy | 0.924 (0.771–1.290) | 0.988 | 0.797 |
+| TeraCopy copy | 1.183 (0.915–1.596) | 3.507 | 2.578 |
+| Hikyaku BLAKE3 | **2.412** (2.059–5.526) | 2.455 | 4.531 |
+| TeraCopy BLAKE3 | 3.679 (2.984–8.051) | 6.132 | 3.344 |
+
+The fifth verified run was the slowest for both apps. All five observations remain in each median. Hikyaku used more CPU time than Shell for a copy and more than TeraCopy for verification. The median Hikyaku flush took 1.189 seconds. Hikyaku retained the flush and destination read-back. Hikyaku and Shell use a benchmark helper and TeraCopy starts its full portable application, so process lifetimes include different startup costs.
+
+The five modes rotated through all five positions. Each used the same warm source, a new empty destination and one independent SHA-256 check outside the timer. All 25 outputs passed and a second read-only pass matched the regenerated 1 GiB source and every copy. Windows reported different disk numbers for the two NVMe volumes. Completion can include buffered writes. These results are specific to the machine and workload and do not establish performance after a restart or during an unbuffered copy.
+
+Windows 11 build 26300, Explorer 10.0.26100.10248 via IFileOperation, TeraCopy 4.0.0.11 with two threads, Rust 1.99.1, Hikyaku release engine `afbb340ca82b` with one automatic file worker. The helper SHA-256 was `f981b5284c2c938cda3a040c6153f096746b6270d7cd2e33d08a4b7ebe1da3bd`. To reproduce the separate chart, run `python -B tools/report.py docs/cross-large.jsonl NEW.html --cross-large` with an unused output name.
+
+### Small and mixed files
+
 [Interactive chart](cross-volume.html) · [All 50 trials](cross-volume.jsonl) · [Reproduction steps](#cross-volume-validation-plan)
 
 On 21 December 2026 the Windows storage API reported two distinct NVMe disk numbers. Each mode ran five times per workload, once in each rotation position, with a warm source and a fresh empty destination. Every run passed independent filename, length and SHA-256 checks. A separate read-only audit in the same session matched the regenerated inputs and all 36,000 output files again. The 5.67 GiB of copies remain available for a future restart audit.

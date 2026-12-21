@@ -66,6 +66,8 @@ For the desktop audit add `--desktop <absolute-test-desktop-folder>`. Only the t
 
 Build `cargo build --release --locked --offline --example bench` and use [the storage procedure](benchmark.md#cross-volume-validation-plan). Keep removable, mechanical, second solid-state and SMB results distinct. Confirm the physical device and protocol independently. A second volume can share the same physical disk. Never extend a previous USB write allowance automatically.
 
+After a normal restart, run `python -B tools/restart_audit.py --cross-drive ROOT` with the original second drive root, including its trailing backslash. The tool requires the retained trials matching both published cross-drive logs, the original volume and paired tickets. It checks all three sets without launching a transfer application. An explicit `--same-session` performs an ordinary reread. Neither mode measures first-read copy speed. Run any planned first-read measurements on separately prepared inputs before other disk-intensive checks.
+
 ## 6. Release and update delivery
 
 Keep the last known preview, independent checksums and rollback notes. Finish the [distribution review](distribution.md) and resolve all missing-file discrepancies before considering release. Publishing, signing and tagging are separate actions. No test should create a public release.

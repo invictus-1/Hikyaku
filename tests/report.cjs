@@ -41,4 +41,5 @@ function check(log,report,workloads) {
 check("docs/review.jsonl","docs/compare.html",["small","mixed","large"]);
 check("docs/usb.jsonl","docs/usb.html",["usb-mixed"]);
 check("docs/cross-volume.jsonl","docs/cross-volume.html",["small","mixed"]);
-console.log("All 27 single-drive, USB and cross-drive chart views match the raw logs.");
+check("docs/cross-large.jsonl","docs/cross-large.html",["large"]);
+console.log("All 36 single-drive, USB and cross-drive chart views match the raw logs.");
