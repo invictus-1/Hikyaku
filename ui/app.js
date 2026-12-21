@@ -368,6 +368,8 @@ function confirmAction(q, why, fn) {
   text("question", q);
   text("explain", why);
   by("confirm").showModal();
+  by("explain").scrollTop = 0;
+  by("explain").tabIndex = by("explain").scrollHeight > by("explain").clientHeight ? 0 : -1;
   by("approve").onclick = () => {
     by("confirm").close();
     fn();
@@ -387,8 +389,9 @@ function currentJob() {
     expected: mode === "test" ? by("expected").value.trim() : "",
   };
 }
-function startJob(resume = null,automatic = false, audit = false, fromExplorer = false, queuedCopy = false) {
+function startJob(saved = null,automatic = false, audit = false, fromExplorer = false, queuedCopy = false) {
   if (running) return;
+  const resume = saved?.id || null;
   if (!sources.length) return toast("Add files or folders first.");
   if (mode !== "test" && !destination) return pick("destination");
   const job = currentJob();
@@ -429,7 +432,7 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
     const command = audit === "inspect" ? "inspect" : audit ? "recheck" : "start";
-    send(command, { job, resume, fromExplorer, manifest:list || null });
+    send(command, { job, resume, revision: saved?.revision, fromExplorer, manifest:list || null });
     poll();
     timer = setInterval(poll, 180);
   };
@@ -450,14 +453,84 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
   else begin();
 }
 by("go").onclick = () => startJob();
-function recovery(rows) {
+let historyRequest = 0, waitingHistory = null, olderJobs = null;
+const jobIndex = new Map();
+function filterJobs() {
+  const query = by("jobSearch").value.trim().toLowerCase();
+  const kind = by("jobType").value;
+  let visible = 0;
+  for (const {card, search} of jobIndex.values()) {
+    card.hidden = (kind !== "all" && card.dataset.kind !== kind) || !search.includes(query);
+    if (!card.hidden) visible++;
+  }
+  by("joblist").scrollTop = 0;
+  const status = by("jobStatus");
+  if (waitingHistory !== null || status.hasAttribute("data-error")) return;
+  const count = jobIndex.size;
+  text("jobStatus", !count ? "No interrupted transfers or saved checksums."
+    : !visible ? "No matches in loaded transfers."
+    : visible === count ? count + (count === 1 ? " transfer loaded" : " transfers loaded")
+    : visible + " of " + count + " loaded transfers shown");
+}
+by("jobSearch").oninput = by("jobType").onchange = filterJobs;
+function loadJobs(before) {
+  if (running || waitingHistory !== null) return;
+  const request = ++historyRequest;
+  waitingHistory = request;
+  by("jobStatus").removeAttribute("data-error");
+  text("jobStatus", before ? "Loading older transfers…" : "Reading transfer history…");
+  by("olderJobs").disabled = true;
+  by("joblist").setAttribute("aria-busy", "true");
+  send("jobs", {request, before});
+}
+by("recovery").onclick = () => {
+  if (running || by("jobs").open) return;
+  waitingHistory = olderJobs = null;
+  jobIndex.clear();
+  by("joblist").replaceChildren();
+  by("jobSearch").value = "";
+  by("jobType").value = "all";
+  by("olderJobs").hidden = true;
+  by("jobs").showModal();
+  loadJobs(null);
+};
+by("olderJobs").onclick = () => loadJobs(olderJobs);
+function recovery({jobs: rows, request, older, historyError}) {
+  const dialog = by("jobs");
+  if (running || (request != null && (!dialog.open || request !== waitingHistory))) return;
   const list = by("joblist");
-  list.replaceChildren();
-  if (!rows.length) list.textContent = "No interrupted jobs or recent checksums.";
-  for (const {id,job,files,completed,problem,recheck,inspectable} of rows) {
+  const append = request != null && olderJobs !== null;
+  waitingHistory = null;
+  list.setAttribute("aria-busy", "false");
+  const more = by("olderJobs");
+  more.disabled = false;
+  if (historyError) {
+    by("jobStatus").setAttribute("data-error", "");
+    text("jobStatus", historyError);
+    more.hidden = false;
+    text("olderJobs", "Retry");
+    return;
+  }
+  by("jobStatus").removeAttribute("data-error");
+  text("olderJobs", "Load older transfers");
+  if (!append) {
+    list.replaceChildren();
+    jobIndex.clear();
+  }
+  const previous = list.childElementCount;
+  const canFocus = append && [more, document.body, dialog].includes(document.activeElement);
+  olderJobs = older || null;
+  more.hidden = !olderJobs;
+  for (const {id,revision,job,files,completed,problem,recheck,inspectable} of rows) {
     const card = document.createElement("div");
+    if (jobIndex.has(id)) continue;
     card.className = "item";
+    card.setAttribute("role", "listitem");
+    card.dataset.kind = problem ? "problem" : recheck ? "closed" : "open";
+    const search = [id, problem, job?.mode, job?.algorithm, job?.destination, ...(job?.sources || [])];
+    jobIndex.set(id, {card, search: search.join(" ").toLowerCase()});
     if (problem) {
+      card.tabIndex = 0;
       card.textContent = "Unavailable · " + id + " · " + problem;
       list.append(card);
       continue;
@@ -468,31 +541,37 @@ function recovery(rows) {
     const algorithm = job.algorithm === "Off" ? "BLAKE3" : job.algorithm;
     info.textContent = [job.mode === "move" ? "Move" : "Copy", algorithm, recheck ? files + " verified" : completed + " / " + files + " finished"].join(" · ");
     const stamp = Number(id.split("-")[0]) / 1e6;
-    if (stamp > 1e12 && Number.isFinite(stamp)) {
-      info.textContent += " · " + new Date(stamp).toLocaleString();
+    if (stamp > 1e12 && stamp <= 8.64e15) {
+      const when = document.createElement("time");
+      when.dateTime = new Date(stamp).toISOString();
+      when.textContent = new Date(stamp).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
+      info.append(" · ", when);
     }
     const route = document.createElement("div");
     route.className = "sub";
     route.textContent = clean(job.sources[0]) + (job.sources.length > 1 ? " + " + (job.sources.length-1) : "") + " → " + clean(job.destination);
+    const fullRoute = () => job.sources.map(clean).join("\n") + "\n→ " + clean(job.destination);
+    const actions = document.createElement("div");
+    actions.className = "jobActions";
     const row = list.childElementCount;
     button.id = "jobAction" + row;
     info.id = "jobInfo" + row;
     route.id = "jobRoute" + row;
     button.setAttribute("aria-labelledby", [button.id, info.id, route.id].join(" "));
     function inspectSaved(interrupted) {
-      by("jobs").close();
       const message = interrupted
         ? "Only paths with saved checksums will be checked. A planned backup or retained original may still be at its original name. No files will be moved and the job will stay interrupted."
         : "Check verified destinations, retained originals and previous versions with recorded checksums. Nothing will be changed.";
       confirmAction(interrupted ? "Inspect interrupted job?" : "Recheck saved checksums?",
-        route.textContent + "\n\n" + message, () => {
+        fullRoute() + "\n\n" + message, () => {
+          dialog.close();
           sources = job.sources;
           destination = job.destination;
           mode = "test";
           by("algorithm").value = algorithm;
           by("expected").value = "";
           render();
-          startJob(id, false, interrupted ? "inspect" : true);
+          startJob({id,revision}, false, interrupted ? "inspect" : true);
         });
     }
     if (!recheck && inspectable) {
@@ -501,16 +580,17 @@ function recovery(rows) {
       inspect.textContent = "Inspect";
       inspect.setAttribute("aria-labelledby", [inspect.id, info.id, route.id].join(" "));
       inspect.onclick = () => inspectSaved(true);
-      card.append(inspect);
+      actions.append(inspect);
     }
-    card.append(button,info,route);
+    actions.append(button);
+    card.append(actions,info,route);
     button.onclick = () => {
       if (recheck) return inspectSaved(false);
-      by("jobs").close();
       const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older and retain backups",replace:"Replace previously approved files and keep backups"}[job.conflict];
-      confirmAction("Resume " + job.mode + "?", route.textContent + "\n\n" + policy + " · " + algorithm +
+      confirmAction("Resume " + job.mode + "?", fullRoute() + "\n\n" + policy + " · " + algorithm +
         (job.mode==="move" ? "\nVerified sources are renamed to recovery copies." : "") +
         "\nCompleted files with saved checksums are rechecked before unfinished transfers begin.", () => {
+          dialog.close();
           sources = job.sources;
           destination = job.destination;
           mode = job.mode;
@@ -520,12 +600,20 @@ function recovery(rows) {
           by("conflict").value = job.conflict === "replace" ? "ask" : job.conflict;
           by("algorithm").value = algorithm;
           render();
-          startJob(id);
+          startJob({id,revision});
         });
     };
     list.append(card);
   }
-  if (!by("jobs").open) by("jobs").showModal();
+  if (!dialog.open) dialog.showModal();
+  const scroll = list.scrollTop;
+  filterJobs();
+  if (append) {
+    list.scrollTop = scroll;
+    const first = Array.from(list.children).slice(previous).find(card => !card.hidden);
+    const focus = first?.querySelector("button") || first || (olderJobs ? more : by("jobSearch"));
+    if (canFocus) focus.focus();
+  }
 }
 function poll() {
   send("stats", { generation, offset: report.length, rows: report.length < Math.max(500, limit) });
@@ -745,7 +833,7 @@ window.receive = (v) => {
     showConflicts(v.collisions,v.moving);
   }
   else if ("accepted" in v) accepted(v.policy,v.accepted);
-  else if (v.jobs) recovery(v.jobs);
+  else if (v.jobs || v.historyError) recovery(v);
   else if (v.paste) {
     pending = v;
     if (v.auto && by("shell").value === "auto" &&

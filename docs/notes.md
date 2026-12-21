@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Recovery history and upgrade tests
+
+**Recovery** · The first page includes unfinished jobs even when they predate all five recent completed transfers. Additional pages load older verified jobs. Filters and search apply to loaded records. A locked or damaged job can appear as unavailable without hiding the rest. Confirmation shows all selected sources and the destination. A BLAKE3 digest of the reviewed journal binds each desktop action to that record. A stale review stops before file work begins.
+
+**Checks** · 77 selected Rust release tests, formatting, Clippy with warnings denied and the desktop JavaScript tests passed. The new cases covered 12 verified records across three pages, an unverified transfer, an older interruption, locked and damaged journals, invalid page requests and stale reviews for Inspect, Resume and Recheck. The stale Resume case left the journal unchanged and the pending destination absent.
+
+**Accessibility** · Keyboard and layout checks passed for two window sizes, three themes and three scales from 100% to 200%, plus forced colors. Hidden WebView2 exposed 20 expected controls to Windows UI Automation at 150%. A separate visible Narrator sample logged focus on Inspect, Resume, Recheck and a long route ending in finish.txt. The listener reported that the sample seemed to work. There was no recording or word-by-word confirmation.
+
+**Older transfers** · An engine built from `04ac0ca617e4` created two completed copies and one interrupted transfer using the [trial helper](../examples/upgrade_trial.rs). The current, older and current engines each ran read-only Recheck and Inspect. Independent checks after each pass matched SHA-256 for eight files and the contents of four Zone.Identifier streams. The blocked input had no destination. This trial did not exercise Windows account setup, preference migration or rollback of an installed app. The [fresh account trial](final-validation.md#3-local-package-and-clean-account) remains open.
+
 ## 21 December 2026 · Verified copy tuning
 
 **Small files** · For Skip and Keep both copies, Hikyaku checks the open source handle for one unnamed data stream of the expected size. The [Windows stream record layout](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_stream_info) specifies the alignment, byte count and next-entry offset. An unsuccessful query, unexpected size or name, extra entry or insufficient space falls back to full enumeration. Moves, replacements and recovery checks still use the existing enumeration. The program retains every flush and destination read-back.

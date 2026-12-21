@@ -29,7 +29,9 @@ Waiting jobs are in memory. Closing the app discards them after confirmation. On
 
 **Recovery** lists interrupted transfers and jobs with unfinished files. Choose Resume to retry the unfinished items in the saved plan. Files of at least 1 MiB can reuse a matching partial after checking its identity and comparing every saved byte with the source. Smaller files restart. Recovery always verifies the finished copy.
 
-**Recheck** in Recovery reads destinations, retained move originals and previous versions with saved checksums from up to five recent verified jobs. It checks the primary data and named streams independently. Resume runs the same checks on completed entries before continuing an interrupted job. A failed check blocks the retry and identifies the affected path in the file report.
+**Find a transfer** by filtering interrupted, verified or unavailable records. Search the loaded records by source, destination, algorithm or job ID. Recovery starts with up to five recent completed jobs with saved checksums. Choose **Load older transfers** to search further back. Review all source paths and the destination before confirming. If the record changes, reopen Recovery to review the new version.
+
+**Recheck** reads destinations, retained move originals and previous versions with saved checksums. It checks the primary data and named streams independently. Resume runs the same checks on completed entries before continuing an interrupted job. A failed check blocks the retry and identifies the affected path in the file report.
 
 If a move is interrupted after publishing the destination, Resume checks the recorded destination, recovery copy and any saved previous version. When all required checks pass and the original name is unoccupied, it can finish the journal without moving the file again. Ambiguous cases stay open for review.
 

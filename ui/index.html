@@ -7,7 +7,7 @@
 <h1 id="headline">New transfer</h1><span id="announcement" class="sr" role="status" aria-atomic="true"></span>
 </header>
 <main id="home">
-<div class="tabs"><button data-icon="copy" data-mode="copy">Copy</button><button data-icon="move" data-mode="move">Move</button><button data-icon="shield" data-mode="test">Test</button><div class="spacer"></div><button id="queueOpen" data-icon="list">Queue</button><button id="recovery" data-icon="list" onclick="send('jobs')">Recovery</button></div>
+<div class="tabs"><button data-icon="copy" data-mode="copy">Copy</button><button data-icon="move" data-mode="move">Move</button><button data-icon="shield" data-mode="test">Test</button><div class="spacer"></div><button id="queueOpen" data-icon="list">Queue</button><button id="recovery" data-icon="list">Recovery</button></div>
 <div class="panel paths">
 <div class="row"><i data-icon="files"></i><div class="flex"><b id="srcTitle">Drop files or folders here</b><div class="sub" id="srcDesc">Or paste from Explorer with Ctrl + V</div></div>
 <button id="list" hidden data-icon="list">Review</button><button id="files" data-icon="plus" onclick="pick('files')">Files</button><button data-icon="folder" onclick="pick('folder')">Folder</button></div>
@@ -47,12 +47,20 @@
 <div id="queueRows"></div><p id="queueState" role="status"></p>
 <div class="end"><button id="queueClose">Back</button><button id="holdQueue">Hold after current</button><button id="runQueue" class="primary">Run queue</button></div>
 </dialog>
-<dialog id="jobs" aria-labelledby="jobsTitle"><h2 id="jobsTitle">Recovery &amp; recent transfers</h2><p>Inspect and Recheck only read files with saved checksums. Resume restarts unfinished work.</p><details class="recoveryHelp"><summary>Which files should I keep?</summary>
+<dialog id="jobs" aria-labelledby="jobsTitle"><h2 id="jobsTitle">Recovery &amp; history</h2><p>Inspect and Recheck are read-only. Resume continues an interrupted transfer.</p><details class="recoveryHelp"><summary>Which files should I keep?</summary>
 <p>Keep the original, the destination and any files ending in <b>-partial</b>, <b>-previous</b> or <b>-moved</b>. Leave their names unchanged for Resume.</p>
-<p>Resume checks recorded copies and retries unfinished work. Recheck only reads files. If a check fails, open the file report, save it and compare both versions in a separate folder before retrying.</p></details><div id="joblist"></div><div class="end"><button onclick="by('jobs').close()">Close</button></div></dialog>
+<p>Resume checks recorded copies and retries unfinished work. Recheck only reads files. If a check fails, open the file report, save it and compare both versions in a separate folder before retrying.</p></details>
+<div class="jobTools">
+  <input type="search" id="jobSearch" autofocus placeholder="Search loaded transfers" aria-label="Search loaded transfers">
+  <select id="jobType" aria-label="Filter transfers"><option value="all">All transfers</option><option value="open">Interrupted</option><option value="closed">Verified</option><option value="problem">Unavailable</option></select>
+</div>
+<div id="jobStatus" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="joblist" role="list" aria-label="Saved transfers"></div>
+<div class="end"><button id="olderJobs" hidden>Load older transfers</button><div class="spacer"></div><button id="jobsClose" onclick="by('jobs').close()">Close</button></div>
+</dialog>
 <dialog id="details" aria-labelledby="detailTitle"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="exportList" hidden>Save checksums</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
 <dialog id="chooser" aria-labelledby="chooserTitle" aria-describedby="route"><h2 id="chooserTitle">Paste files</h2><p id="route"></p><button data-icon="folder" id="windows">Use Explorer</button><button data-icon="shield" id="choose">Use Hikyaku</button><button data-icon="copy" id="older">Hikyaku · Replace older and keep backup</button><div class="end"><button id="dismiss">Cancel</button></div></dialog>
-<dialog id="confirm" aria-labelledby="question" aria-describedby="explain"><h2 id="question"></h2><p id="explain"></p><div class="end"><button onclick="by('confirm').close()">Go back</button><button id="approve" class="primary">Continue</button></div></dialog>
+<dialog id="confirm" aria-labelledby="question" aria-describedby="explain"><h2 id="question"></h2><p id="explain" tabindex="0"></p><div class="end"><button autofocus onclick="by('confirm').close()">Go back</button><button id="approve" class="primary">Continue</button></div></dialog>
 <dialog id="conflicts" aria-labelledby="duplicates" aria-describedby="collisionInfo">
 <h2 id="duplicates"></h2><p id="collisionInfo"></p>
 <div id="duplicatesList" tabindex="0" role="list" aria-label="Files with matching names"></div>

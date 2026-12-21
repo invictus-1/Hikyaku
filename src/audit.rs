@@ -156,19 +156,26 @@ pub(super) fn check_completed(
 }
 
 pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
-    read_saved(dir, id, c, true)
+    read_saved(dir, id, c, true, None)
 }
 
 /// Compare recorded checksums only. Never open the journal for append or
 /// run recovery actions, even when an original still occupies its old path.
 pub fn inspect_interrupted(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
-    read_saved(dir, id, c, false)
+    read_saved(dir, id, c, false, None)
 }
 
-fn read_saved(dir: &Path, id: &str, c: &Control, closed: bool) -> io::Result<Duration> {
+pub(super) fn read_saved(
+    dir: &Path,
+    id: &str,
+    c: &Control,
+    closed: bool,
+    revision: Option<&str>,
+) -> io::Result<Duration> {
     let start = Instant::now();
     validate_id(id)?;
     let (journal, Snapshot { job, items, root }) = Journal::load(&dir.join(id), false, closed)?;
+    journal.check_revision(revision)?;
     // Resume enables BLAKE3 for remaining items if verification was initially off.
     let alg = if job.algorithm == "Off" {
         "BLAKE3"

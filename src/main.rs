@@ -208,9 +208,16 @@ fn main() {
  }
  "jobs" if !running=>{
  let dir=jobs.clone();
+ let before=v["before"].as_str().map(str::to_owned);
+ let request=v["request"].as_u64();
  thread::spawn(move||{
- let list=dir.as_deref().ok_or_else(||std::io::Error::other("Local app data folder unavailable")).and_then(hikyaku::transfer::history);
- let _=proxy.send_event(Msg::Js(match list{Ok(rows)=>json!({"jobs":rows}),Err(e)=>json!({"warn":format!("Cannot list interrupted transfers. {e}")})}));
+ let result=dir.as_deref().ok_or_else(||std::io::Error::other("Local app data folder unavailable"))
+    .and_then(|d|history_page(d,before.as_deref()));
+ let data=match result {
+    Ok(page)=>json!({"jobs":page.jobs,"older":page.older,"request":request}),
+    Err(e)=>json!({"historyError":format!("Cannot read transfer history. {e}"),"request":request})
+ };
+ let _=proxy.send_event(Msg::Js(data));
  });}
  "start" | "recheck" | "inspect" if !running=>{
  let inspecting = v["cmd"]=="inspect";
@@ -220,6 +227,7 @@ fn main() {
  ctl=Arc::new(Control::default());let c=ctl.clone();
  let dir=jobs.clone();
  let resume_id=v["resume"].as_str().map(str::to_owned);
+ let revision=v["revision"].as_str().map(str::to_owned);
  let manifest=v["manifest"].as_str().map(PathBuf::from);
  let explorer=v["fromExplorer"]==true;
  let selection=accepted_paste.take().filter(|_|explorer);
@@ -232,10 +240,12 @@ fn main() {
  if let Some(path)=manifest {
  if explorer || audit || resume_id.is_some(){return Err(std::io::Error::other("Choose Test to check a manifest"))}
  verify_manifest(&job,&c,&path)
- }else if audit {
+ }else if audit || resume_id.is_some() {
  let id=resume_id.ok_or_else(||std::io::Error::other("Missing verification record"))?;
- if inspecting {inspect_interrupted(&dir,&id,&c)} else {recheck(&dir,&id,&c)}
- }else if let Some(id)=resume_id{resume(&dir,&id,&c)}else{run_interactive(&job,&c,&dir,&|rows|{
+ let revision=revision.ok_or_else(||std::io::Error::other("Reopen Recovery and review the transfer record."))?;
+ let action=if inspecting {RecoveryAction::Inspect} else if audit {RecoveryAction::Recheck} else {RecoveryAction::Resume};
+ reviewed_action(&dir,&id,&revision,action,&c)
+ }else{run_interactive(&job,&c,&dir,&|rows|{
  let (tx,rx)=std::sync::mpsc::channel();
  let data=json!({"collisions":rows,"moving":matches!(job.mode,Mode::Move)});
  proxy.send_event(Msg::Review(data,tx)).map_err(|_|std::io::Error::other("Window closed"))?;

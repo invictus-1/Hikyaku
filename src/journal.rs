@@ -42,6 +42,7 @@ pub(super) struct State {
 }
 pub(super) struct Journal {
     pub writer: Mutex<File>,
+    loaded_revision: Option<blake3::Hash>,
     pub states: HashMap<usize, State>,
 }
 fn encode<T: Serialize>(obj: &T) -> io::Result<Vec<u8>> {
@@ -84,6 +85,7 @@ impl Journal {
         Ok(Self {
             writer: Mutex::new(file),
             states: HashMap::new(),
+            loaded_revision: None,
         })
     }
     pub fn record(&self, event: Event, durable: bool) -> io::Result<()> {
@@ -92,6 +94,18 @@ impl Journal {
         file.write_all(&bytes)?;
         if durable {
             file.sync_all()?;
+        }
+        Ok(())
+    }
+    fn check_revision(&self, expected: Option<&str>) -> io::Result<()> {
+        if let Some(revision) = expected
+            && !self
+                .loaded_revision
+                .is_some_and(|hash| hash.to_hex().as_str() == revision)
+        {
+            return Err(issue(
+                "Transfer record changed. Reopen Recovery and review it again.",
+            ));
         }
         Ok(())
     }
@@ -106,9 +120,16 @@ impl Journal {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         plain(&file.metadata()?)?;
+        Self::read_file(file, completed)
+    }
+    fn read_file(file: File, completed: bool) -> io::Result<(Self, Snapshot)> {
         let mut reader = BufReader::new(&file);
         let mut line = Vec::new();
         reader.read_until(b'\n', &mut line)?;
+        // Bind desktop approval to the exact bytes that produced the row.
+        // This includes the events, even when the transfer plan is unchanged.
+        let mut digest = blake3::Hasher::new();
+        digest.update(&line);
         let snapshot: Snapshot = decode(
             line.strip_suffix(b"\n")
                 .ok_or_else(|| issue("Missing transfer plan"))?,
@@ -120,6 +141,7 @@ impl Journal {
             if reader.read_until(b'\n', &mut line)? == 0 {
                 break;
             }
+            digest.update(&line);
             let record = decode::<Event>(line.strip_suffix(b"\n").ok_or_else(|| {
                 issue("Interrupted journal write. Inspect files before retrying.")
             })?)?;
@@ -214,6 +236,7 @@ impl Journal {
             Self {
                 writer: Mutex::new(file),
                 states,
+                loaded_revision: Some(digest.finalize()),
             },
             snapshot,
         ))
@@ -224,6 +247,7 @@ impl Journal {
 pub enum Pending {
     Ready {
         id: String,
+        revision: String,
         job: Job,
         files: usize,
         completed: usize,
@@ -236,51 +260,99 @@ pub enum Pending {
     },
 }
 impl Pending {
-    fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         match self {
             Self::Ready { id, .. } | Self::Unavailable { id, .. } => id,
         }
     }
 }
+pub struct HistoryPage {
+    pub jobs: Vec<Pending>,
+    pub older: Option<String>,
+}
 pub fn pending(dir: &Path) -> io::Result<Vec<Pending>> {
-    list(dir, 0)
+    Ok(list(dir, 0, None)?.jobs)
 }
 pub fn history(dir: &Path) -> io::Result<Vec<Pending>> {
-    list(dir, 5)
+    Ok(history_page(dir, None)?.jobs)
 }
-fn list(dir: &Path, recent: usize) -> io::Result<Vec<Pending>> {
-    if !dir.try_exists()? {
-        return Ok(vec![]);
+/// The first page includes all unfinished records. Later requests add
+/// completed jobs strictly older than the last displayed journal name.
+pub fn history_page(dir: &Path, before: Option<&str>) -> io::Result<HistoryPage> {
+    if let Some(id) = before {
+        validate_id(id)?;
     }
-    let mut rows = vec![];
+    list(dir, 5, before)
+}
+fn is_closed(file: &mut File, end: &[u8]) -> io::Result<bool> {
+    if file.metadata()?.len() < end.len() as u64 {
+        return Ok(false);
+    }
+    let mut tail = vec![0; end.len()];
+    file.seek(io::SeekFrom::End(-(tail.len() as i64)))?;
+    file.read_exact(&mut tail)?;
+    file.rewind()?;
+    Ok(tail == end)
+}
+fn list(dir: &Path, recent: usize, before: Option<&str>) -> io::Result<HistoryPage> {
+    let mut page = HistoryPage {
+        jobs: vec![],
+        older: None,
+    };
+    if !dir.try_exists()? {
+        return Ok(page);
+    }
     let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
     let mut shown = 0;
+    let mut last = None;
+    let end = encode(&Event::Closed)?;
     for de in entries {
-        if !de.file_type()?.is_file() || de.path().extension().is_none_or(|s| s != "job") {
+        let path = de.path();
+        if path.extension().is_none_or(|s| s != "job") {
             continue;
         }
-        let mut file = open(&de.path(), false)?;
-        let mut closed = false;
-        let end = encode(&Event::Closed)?;
-        if file.metadata()?.len() >= end.len() as u64 {
-            let mut tail = vec![0; end.len()];
-            file.seek(io::SeekFrom::End(-(tail.len() as i64)))?;
-            file.read_exact(&mut tail)?;
-            closed = tail == end;
-            if closed && shown >= recent {
+        let id = de.file_name().to_string_lossy().to_string();
+        if before.is_some_and(|limit| id.as_str() >= limit) {
+            continue;
+        }
+        let unavailable = |err: io::Error| Pending::Unavailable {
+            id: id.clone(),
+            problem: err.to_string(),
+        };
+        // Never let one locked, invalid or unreadable journal hide the others.
+        // Use one handle for both the tail check and the validated record.
+        let probe = (|| -> io::Result<_> {
+            validate_id(&id)?;
+            let mut file = open(&path, false)?;
+            let closed = is_closed(&mut file, &end)?;
+            Ok((file, closed))
+        })();
+        let (file, closed) = match probe {
+            Ok(result) => result,
+            Err(err) => {
+                if before.is_none() {
+                    page.jobs.push(unavailable(err));
+                }
                 continue;
             }
+        };
+        if closed && shown >= recent {
+            if page.older.is_none() {
+                page.older = last.take();
+            }
+            if before.is_some() {
+                break;
+            }
+            continue;
         }
-        drop(file);
-        let id = de.file_name().to_string_lossy().to_string();
-        let (journal, snapshot) = match Journal::load(&de.path(), false, closed) {
+        if !closed && before.is_some() {
+            continue;
+        }
+        let (journal, snapshot) = match Journal::read_file(file, closed) {
             Ok(data) => data,
             Err(err) => {
-                rows.push(Pending::Unavailable {
-                    id,
-                    problem: err.to_string(),
-                });
+                page.jobs.push(unavailable(err));
                 continue;
             }
         };
@@ -294,19 +366,24 @@ fn list(dir: &Path, recent: usize) -> io::Result<Vec<Pending>> {
                 continue;
             }
             shown += 1;
+            last = Some(id.clone());
         }
-        rows.push(Pending::Ready {
+        page.jobs.push(Pending::Ready {
             recheck: closed,
             inspectable: !closed
                 && (count > 0 || journal.states.values().any(|s| s.previous_proof.is_some())),
             id,
+            revision: journal
+                .loaded_revision
+                .expect("parsed journal")
+                .to_hex()
+                .to_string(),
             job: snapshot.job,
             files: if closed { count } else { snapshot.items.len() },
             completed: journal.states.values().filter(|x| x.done).count(),
         });
     }
-    rows.sort_by(|a, b| b.id().cmp(a.id()));
-    Ok(rows)
+    Ok(page)
 }
 #[path = "audit.rs"]
 mod audit;
@@ -320,7 +397,33 @@ fn validate_id(id: &str) -> io::Result<()> {
     }
     Ok(())
 }
+pub enum RecoveryAction {
+    Resume,
+    Inspect,
+    Recheck,
+}
+pub fn reviewed_action(
+    dir: &Path,
+    id: &str,
+    revision: &str,
+    action: RecoveryAction,
+    c: &Control,
+) -> io::Result<Duration> {
+    match action {
+        RecoveryAction::Resume => resume_record(dir, id, c, Some(revision)),
+        RecoveryAction::Inspect => audit::read_saved(dir, id, c, false, Some(revision)),
+        RecoveryAction::Recheck => audit::read_saved(dir, id, c, true, Some(revision)),
+    }
+}
 pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
+    resume_record(dir, id, c, None)
+}
+fn resume_record(
+    dir: &Path,
+    id: &str,
+    c: &Control,
+    revision: Option<&str>,
+) -> io::Result<Duration> {
     let start = Instant::now();
     validate_id(id)?;
     let (
@@ -331,6 +434,7 @@ pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
             root,
         },
     ) = Journal::open(&dir.join(id))?;
+    journal.check_revision(revision)?;
     if !root.is_absolute()
         || resolve_existing(&root)? != root
         || resolve_existing(&job.destination)? != root

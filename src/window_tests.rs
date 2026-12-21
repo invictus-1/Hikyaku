@@ -76,16 +76,22 @@ fn check_controls(hwnd: HWND, labels: &[&str]) {
 #[test]
 #[ignore = "requires WebView2 and Windows UI Automation, uses a fresh local test profile"]
 fn hidden_webview() {
-    exercise_window(false);
+    exercise_window(false, false);
 }
 
 #[test]
 #[ignore = "visible isolated conflict sample for manual screen reader testing"]
 fn narrator_sample() {
-    exercise_window(true);
+    exercise_window(true, false);
 }
 
-fn exercise_window(visible: bool) {
+#[test]
+#[ignore = "visible isolated Recovery sample for manual screen reader testing"]
+fn narrator_recovery() {
+    exercise_window(true, true);
+}
+
+fn exercise_window(visible: bool, recovery: bool) {
     let events = EventLoopBuilder::<Msg>::with_user_event()
         .with_any_thread(true)
         .build();
@@ -145,6 +151,57 @@ fn exercise_window(visible: bool) {
         window.set_visible(true);
         window.set_focus();
         web.focus().unwrap();
+        if recovery {
+            run(r#"
+                const names=["draft.txt","report.txt","documents\\".repeat(28)+"finish.txt"];
+                receive({jobs:names.map((name,i)=>({
+                    id:"1-"+i+".job",files:2,completed:1,recheck:i!==0,inspectable:i===0,
+                    job:{mode:"copy",sources:["C:\\sample\\"+name],destination:"D:\\safe",
+                        algorithm:"BLAKE3",conflict:"skip",workers:1}
+                }))});
+                const sequence=["jobInspect0","jobAction0","jobAction1","jobAction2"];
+                let step=0;
+                function advance() {
+                    if(!by("jobs").open || by("confirm").open) return send("sampleEnd");
+                    if(step===sequence.length) return send("sampleEnd");
+                    if(!document.hasFocus()) return setTimeout(advance,250);
+                    const id=sequence[step++];
+                    by(id).focus();
+                    if(document.activeElement===by(id)) send("sampleFocus",{id});
+                    setTimeout(advance,step===sequence.length ? 30000 : 9500);
+                }
+                setTimeout(advance,2000);
+            "#);
+            let start = Instant::now();
+            let mut observed = Vec::new();
+            for _ in 0..5 {
+                let tick = Instant::now();
+                if wait_for(|| {
+                    for v in rx.try_iter() {
+                        match v["cmd"].as_str() {
+                            Some("sampleEnd" | "close") => return Some(true),
+                            Some("sampleFocus") => {
+                                println!(
+                                    "Recovery focus at {:.1}s: {}",
+                                    start.elapsed().as_secs_f32(),
+                                    v["id"]
+                                );
+                                observed.push(v["id"].as_str().unwrap().to_owned());
+                            }
+                            _ => {}
+                        }
+                    }
+                    (tick.elapsed() >= Duration::from_secs(20)).then_some(false)
+                }) {
+                    break;
+                }
+            }
+            assert_eq!(
+                observed,
+                ["jobInspect0", "jobAction0", "jobAction1", "jobAction2"]
+            );
+            return;
+        }
         run(r#"
             receive({add:["C:\\sample\\Narrator sample.txt"]});
             receive({dest:"D:\\sample"});
@@ -245,13 +302,29 @@ fn exercise_window(visible: bool) {
     check_controls(hwnd, &["File report", "New transfer", "Transfer progress"]);
     run(r#"
         by("again").click();
-        receive({jobs:["first","last"].map((name,i)=>({
+        receive({older:"1-1.job",jobs:["first","last"].map((name,i)=>({
             id:"1-"+i+".job",files:1,completed:0,recheck:i===1,inspectable:i===0,
-            job:{mode:"copy",sources:["C:\\fixture\\"+name+".txt"],destination:"D:\\fixture",
+            job:{mode:"copy",sources:["C:\\fixture\\"+"long-path\\".repeat(32)+name+".txt"],destination:"D:\\fixture",
                 algorithm:"BLAKE3",conflict:"skip",workers:1}
         }))});
         check(by("jobs").open,"Recovery");
     "#);
-    check_controls(hwnd, &["Inspect", "Resume", "Recheck"]);
+    check_controls(
+        hwnd,
+        &[
+            "Inspect",
+            "Resume",
+            "Recheck",
+            "Search loaded transfers",
+            "Filter transfers",
+            "Load older transfers",
+        ],
+    );
+    run(r#"
+        by("jobInspect0").click();
+        check(by("explain").textContent.includes("first.txt"),"Full path");
+        check(by("confirm").open && document.activeElement.textContent==="Go back","Safe focus");
+    "#);
+    check_controls(hwnd, &["Go back", "Continue"]);
     assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
 }

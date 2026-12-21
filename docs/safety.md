@@ -57,7 +57,11 @@ For a verified numbered copy the actual path and the checksum are now stored in 
 
 ## Rechecking a completed transfer
 
-Choose **Recovery → Recheck** and review the recorded route. The window offers up to five recent completed jobs with saved checksums. The check opens the journal and files for reading only. A verified move produces separate results for the destination and the retained original. Keep both uses the final numbered name. Missing, unreadable or different files are reported individually.
+Choose **Recovery → Recheck** and review all sources and the destination. The window loads up to five completed jobs with saved checksums at a time. Search applies only to loaded records. Use **Load older transfers** to extend the search. A locked or damaged record can appear as **Unavailable**. Leave it in place and reopen Recovery after any other transfer window has finished.
+
+Before Inspect, Recheck or Resume, the desktop app compares the saved record with the version that produced the displayed row. A change stops the action and requires a fresh review. This check detects stale records. It does not authenticate their origin or establish that files on disk are still intact.
+
+Recheck opens the journal and files for reading only. A verified move produces separate results for the destination and the retained original. Keep both uses the final numbered name. Missing, unreadable or different files are reported individually.
 
 For verified replacements in new saved jobs, Hikyaku reads the previous version through the file handle used for renaming, records the checksum of the primary stream and any named streams, and flushes the journal before the rename. Recheck reports the previous version separately from the incoming file and any retained move original. Recovery also checks that recorded version before attempting to restore an interrupted replacement.
 

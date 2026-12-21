@@ -4,7 +4,7 @@
 
 **23 of 29 items complete (79%)** · Safety 8/9 · Explorer and updates 7/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
 
-**Next goal · 80%** requires 24 completed items (83% rounded). The [final validation plan](docs/final-validation.md) groups the six remaining milestones. [The latest validation pass](docs/notes.md#21-december-2026--final-validation) covers parts of those milestones. Only completed items count.
+**Next goal · 80%** requires 24 completed items (83% rounded). The [final validation plan](docs/final-validation.md) groups the six remaining milestones. [Recovery and upgrade checks](docs/notes.md#21-december-2026--recovery-history-and-upgrade-tests) cover parts of those milestones. Only completed items count.
 
 **Post-restart audit** · [The 21 December checks passed](docs/notes.md#21-december-2026--post-restart-audit) for 62,061 benchmark and device outputs, six stopped partials, the Explorer fixture and seven sets of recovery tests. This is a separate release check. The earlier missing-file incident remains open.
 
@@ -53,7 +53,7 @@
 
 ## 4. Release readiness · In progress
 
-- [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI. [Hidden WebView2 and Windows UI Automation](docs/notes.md#21-december-2026--windows-accessibility-and-older-jobs) passed at 150%. Keyboard checks passed at 100%, 150% and 200%. A listener confirmed all four conflict actions in the [Narrator trial](docs/notes.md#21-december-2026--final-validation). Recovery announcements, long paths and a clean Windows account upgrade and rollback remain.
+- [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI. Keyboard checks passed at 100%, 150% and 200%. A listener confirmed all four conflict actions in the [Narrator trial](docs/notes.md#21-december-2026--final-validation). [Recovery tests](docs/notes.md#21-december-2026--recovery-history-and-upgrade-tests) covered Narrator, long paths, Windows UI Automation and older journals. A fresh Windows account install, settings migration and rollback remain.
 - [x] Add [checksum manifest import and export](README.md#portable-checksum-lists), [queue controls](README.md#copy-queue) and [clearer recovery instructions](docs/safety.md#after-an-interruption).
 - [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback. GPL-3.0-only was selected for Hikyaku. [Distribution review](docs/distribution.md) covers SDK notices and local source staging. Static loader review, signing and public checks remain open. Keep the preview and corresponding source archive local.
 - [ ] Test the update reminder against a real stable release from an older build. [Offline upgrade and reminder tests](docs/notes.md#21-december-2026--update-preferences-across-windows) passed. The public endpoint still has no stable release. Keep installation user-initiated.

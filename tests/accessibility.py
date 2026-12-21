@@ -143,6 +143,50 @@ def exercise(page, theme):
         assert page.get_by_role("button", name=label, exact=True).count() == 1
     key("Escape")
 
+    tab_to("recovery")
+    key("Enter")
+    assert active() == "jobSearch"
+    request = page.evaluate("messages.at(-1).request")
+    route = "D:\\" + ("長いフォルダー名\\" * 32) + "final.txt"
+    job = dict(sources=[route], destination=r"E:\out", mode="copy",
+               algorithm="BLAKE3", conflict="skip", workers=1)
+    receive(dict(jobs=[dict(id="21-1.job", job=job, files=2, completed=1, inspectable=True)],
+                 request=request, older="20-1.job"))
+    fits("#jobs")
+    fits("#joblist")
+    assert page.get_by_role("searchbox", name="Search loaded transfers").is_visible()
+    assert page.get_by_role("combobox", name="Filter transfers").is_visible()
+    for action in ("jobInspect0", "jobAction0"):
+        tab_to(action)
+        key("Enter")
+        assert page.get_by_role("button", name="Go back").evaluate("e=>e===document.activeElement")
+        assert route in page.locator("#explain").inner_text()
+        fits("#confirm")
+        if page.locator("#explain").evaluate("e=>e.scrollHeight>e.clientHeight"):
+            key("Shift+Tab")
+            assert active() == "explain"
+            key("End")
+            assert page.locator("#explain").evaluate("""async p => {
+                for (let frame = 0; frame < 90; frame++) {
+                    if (p.scrollTop + p.clientHeight >= p.scrollHeight - 1) return true;
+                    await new Promise(requestAnimationFrame);
+                }
+                return false;
+            }"""), "End did not reach the full recovery route"
+        key("Escape")
+        assert active() == action
+    tab_to("olderJobs")
+    key("Enter")
+    request = page.evaluate("messages.at(-1)")
+    assert request["before"] == "20-1.job"
+    receive(dict(jobs=[dict(id="15-1.job", job=job, files=1, completed=1, recheck=True)],
+                 request=request["request"]))
+    assert active() == "jobAction1"
+    assert page.locator("#olderJobs").is_hidden()
+    assert page.locator("#jobAction1").inner_text() == "Recheck"
+    key("Escape")
+    assert active() == "recovery"
+
 
 if __name__ == "__main__":
     with sync_playwright() as pw:

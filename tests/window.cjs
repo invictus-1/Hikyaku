@@ -189,18 +189,19 @@ for (const cut of [false,true]) {
 }
 {
   const {w,by,messages}=launch();
-  w.receive({jobs:[{id:"124-1.job",job:{sources:fixture.paste,destination:fixture.dest,algorithm:"BLAKE3",workers:1,conflict:"replace",mode:"copy"},files:1,completed:0}]});
+  w.receive({jobs:[{id:"124-1.job",revision:"resume-rev",job:{sources:fixture.paste,destination:fixture.dest,algorithm:"BLAKE3",workers:1,conflict:"replace",mode:"copy"},files:1,completed:0}]});
   by("joblist").querySelector("button").click();
   assert.match(by("explain").textContent,/previously approved/);
   by("approve").click();
   const start=messages.find(v=>v.cmd==="start");
   assert.equal(start.resume,"124-1.job");
+  assert.equal(start.revision,"resume-rev");
   assert.equal(start.job.conflict,"ask");
   w.close();
 }
 for (const accept of [false,true]) {
   const {w,by,messages}=launch();
-  w.receive({jobs:[{id:"215-1.job",inspectable:true,recheck:false,files:2,completed:1,
+  w.receive({jobs:[{id:"215-1.job",revision:"inspect-rev",inspectable:true,recheck:false,files:2,completed:1,
     job:{mode:"move",sources:fixture.paste,destination:fixture.dest,workers:2,algorithm:"BLAKE3",conflict:"replace"}}]});
   assert.equal(by("joblist").querySelector("button").textContent,"Inspect");
   by("jobInspect0").click();
@@ -212,6 +213,7 @@ for (const accept of [false,true]) {
   assert.equal(requests.length,Number(accept));
   if(accept) {
     assert.equal(requests[0].resume,"215-1.job");
+    assert.equal(requests[0].revision,"inspect-rev");
     assert.equal(requests[0].job.mode,"test");
     assert.equal(requests[0].manifest,null);
   }
@@ -283,6 +285,54 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
   by("queueOpen").click();
   assert.equal(by("queueRows").children.length,0);
   assert(!messages.some(v=>v.cmd==="start"));
+  w.close();
+}
+{
+  const {w,by,messages}=launch();
+  const row=(n)=>({id:n+"-1.job",revision:"rev-"+n,recheck:true,files:1,completed:1,job:{
+    mode:"copy",algorithm:"BLAKE3",workers:1,conflict:"skip",
+    sources:["C:\\incoming\\first.txt","C:\\incoming\\second-"+n+".txt"],destination:"D:\\output"}});
+  by("recovery").click();
+  const stale=messages.at(-1);
+  assert.equal(stale.cmd,"jobs");
+  by("jobs").close();
+  w.receive({jobs:[row(100)],request:stale.request});
+  assert(!by("jobs").open);
+  by("recovery").click();
+  const active=messages.at(-1);
+  w.receive({jobs:[row(100)],request:stale.request});
+  assert.equal(by("joblist").childElementCount,0);
+  w.receive({historyError:"Access denied",request:active.request});
+  assert.equal(by("olderJobs").textContent,"Retry");
+  by("olderJobs").click();
+  assert.equal(messages.at(-1).before,null);
+  w.receive({jobs:[row(10),{id:"8-1.job",problem:"<img src=x>"}],request:messages.at(-1).request,older:"10-1.job"});
+  assert.equal(by("joblist").querySelector("img"),null);
+  by("jobType").value="problem";
+  by("jobType").onchange();
+  assert.equal(by("joblist").querySelectorAll(".item:not([hidden])").length,1);
+  by("jobType").value="closed";
+  by("jobSearch").value="SECOND-7";
+  by("jobSearch").oninput();
+  assert.match(by("jobStatus").textContent,/No matches/);
+  by("olderJobs").click();
+  const older=messages.at(-1);
+  assert.equal(older.before,"10-1.job");
+  w.receive({jobs:[row(10),row(7)],request:older.request});
+  assert.equal(by("joblist").childElementCount,3);
+  assert.equal(by("joblist").querySelectorAll(".item:not([hidden])").length,1);
+  assert(by("olderJobs").hidden);
+  by("jobAction2").click();
+  assert.match(by("explain").textContent,/second-7/);
+  by("confirm").close();
+  assert(by("jobs").open);
+  assert.equal(by("jobSearch").value,"SECOND-7");
+  assert(messages.every(m=>m.cmd!=="start"&&m.cmd!=="recheck"));
+  by("jobAction2").click();
+  by("approve").click();
+  assert(!by("jobs").open);
+  assert.equal(messages.find(m=>m.cmd==="recheck").resume,"7-1.job");
+  assert.equal(messages.find(m=>m.cmd==="recheck").revision,"rev-7");
   w.close();
 }
 console.log("Window tests passed: manifests, copy queue, pause and stop, updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");

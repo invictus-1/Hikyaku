@@ -36,7 +36,10 @@ pub use paths::resolve_existing;
 #[path = "replacement_tests.rs"]
 mod replacement_tests;
 use journal::{Event, Journal, Proof, State};
-pub use journal::{Pending, history, inspect_interrupted, pending, recheck, resume};
+pub use journal::{
+    HistoryPage, Pending, RecoveryAction, history, history_page, inspect_interrupted, pending,
+    recheck, resume, reviewed_action,
+};
 pub use manifest::{export_manifest, verify_manifest};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
