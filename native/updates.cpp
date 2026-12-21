@@ -88,7 +88,12 @@ extern "C" bool listen_updates(bool on, void (*signal)()) {
   return armed;
 }
 
-static int scale(HWND w, int pixels) { return MulDiv(pixels, GetDpiForWindow(w), 96); }
+// A manual test sample can exercise a different layout without changing
+// monitor settings. Production notices always use the actual window DPI.
+static UINT sample_dpi = 0;
+static int scale(HWND w, int pixels) {
+  return MulDiv(pixels, preview && sample_dpi ? sample_dpi : GetDpiForWindow(w), 96);
+}
 static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   RECT r{};
   GetClientRect(w, &r);
@@ -113,7 +118,7 @@ static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         else SetLayeredWindowAttributes(w, 0, opacity - 24, LWA_ALPHA);
       }
       return 0;
-    case WM_DESTROY: notice = nullptr; return 0;
+    case WM_DESTROY: notice = nullptr; sample_dpi = 0; return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC dc = BeginPaint(w, &ps);
@@ -175,12 +180,7 @@ extern "C" HWND prepare_update(HMONITOR monitor, const wchar_t* version) {
   }
   return notice;
 }
-extern "C" bool show_update(const wchar_t* version) {
-  QUERY_USER_NOTIFICATION_STATE state;
-  if (FAILED(SHQueryUserNotificationState(&state)) || state != QUNS_ACCEPTS_NOTIFICATIONS)
-    return false;
-  HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(),MONITOR_DEFAULTTOPRIMARY);
-  if (!prepare_update(monitor,version)) return false;
+static bool present_notice() {
   if (!SetTimer(notice,1,6000,nullptr) ||
       !SetWindowPos(notice, HWND_TOPMOST, 0, 0, 0, 0,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE)) {
@@ -188,6 +188,25 @@ extern "C" bool show_update(const wchar_t* version) {
     return false;
   }
   return true;
+}
+
+extern "C" bool show_update(const wchar_t* version) {
+  QUERY_USER_NOTIFICATION_STATE state;
+  if (FAILED(SHQueryUserNotificationState(&state)) || state != QUNS_ACCEPTS_NOTIFICATIONS)
+    return false;
+  HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(),MONITOR_DEFAULTTOPRIMARY);
+  return prepare_update(monitor,version) && present_notice();
+}
+
+// Called only by the opt-in native test. No release text, URL or IPC input.
+extern "C" HWND test_update_sample(HMONITOR monitor, UINT dpi) {
+  if (notice || (dpi != 96 && dpi != 144)) return nullptr;
+  sample_dpi = dpi;
+  if (!prepare_update(monitor,nullptr)) {
+    sample_dpi = 0;
+    return nullptr;
+  }
+  return present_notice() ? notice : nullptr;
 }
 
 // Runs on the same UI thread as notice_proc. A manually requested sample

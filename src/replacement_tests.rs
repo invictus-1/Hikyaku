@@ -180,6 +180,111 @@ fn swapped_same_size_and_timestamp_is_refused() {
 }
 
 #[test]
+fn source_swap_during_review_preserves_both_inputs_and_destination_on_resume() {
+    for choice in [Conflict::Replace, Conflict::Both] {
+        let f = Fixture::new();
+        let src = &f.job.sources[0];
+        let reviewed = src.with_file_name("reviewed-source.bin");
+        let c = Control::default();
+        run_interactive(&f.job, &c, &f.jobs, &|_| {
+            let time = src.metadata()?.modified()?;
+            rename(&open(src, true)?, &reviewed)?;
+            let mut other = File::create_new(src)?;
+            other.write_all(b"switched")?;
+            other.set_modified(time)?;
+            Ok(choice.clone())
+        })
+        .unwrap();
+        let retry = Control::default();
+        resume(&f.jobs, &f.id(), &retry).unwrap();
+        for attempt in [&c, &retry] {
+            assert_eq!(attempt.failed.load(Relaxed), 1);
+            assert!(
+                attempt.log.lock().unwrap()[0]
+                    .detail
+                    .contains("Source changed since scan")
+            );
+            assert_eq!(attempt.bytes.load(Relaxed), 0);
+        }
+        assert_eq!(fs::read(&reviewed).unwrap(), b"incoming");
+        assert_eq!(fs::read(src).unwrap(), b"switched");
+        assert_eq!(fs::read(&f.target).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&f.job.destination).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn cut_plan_records_identity_even_without_a_collision() {
+    let mut f = Fixture::new();
+    f.job.mode = Mode::Move;
+    let ctrl = Control::default();
+    let mut plan = Plan {
+        job: &f.job,
+        ctrl: &ctrl,
+        items: Vec::new(),
+        locks: Vec::new(),
+        reserved: HashSet::new(),
+    };
+    let src = &f.job.sources[0];
+    let fresh = f.job.destination.join("fresh.bin");
+    plan.walk(src.clone(), fresh.clone()).unwrap();
+    let saved = serde_json::to_vec(&plan.items[0]).unwrap();
+    let restored: Item = serde_json::from_slice(&saved).unwrap();
+    let current = SourceVersion::read(&open(src, false).unwrap()).unwrap();
+    assert!(restored.source_version == Some(current));
+    assert!(!fresh.try_exists().unwrap());
+    assert_eq!(fs::read(src).unwrap(), b"incoming");
+}
+
+#[test]
+fn replace_older_still_publishes_when_both_files_match_the_scan() {
+    let mut f = Fixture::new();
+    f.job.conflict = Conflict::Newer;
+    File::options()
+        .write(true)
+        .open(&f.target)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    let c = Control::default();
+    run_saved(&f.job, &c, &f.jobs).unwrap();
+    assert_eq!(c.complete.load(Relaxed), 1);
+    f.verify();
+}
+
+#[test]
+fn replace_older_refuses_a_different_older_destination() {
+    let f = Fixture::new();
+    let set_old = |p: &Path| {
+        File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap()
+    };
+    set_old(&f.target);
+    let original = f.target.with_file_name("original.bin");
+    let c = Control::default();
+    run_interactive(&f.job, &c, &f.jobs, &|_| {
+        rename(&open(&f.target, true)?, &original)?;
+        write(&f.target, b"switched");
+        set_old(&f.target);
+        Ok(Conflict::Newer)
+    })
+    .unwrap();
+    assert_eq!(c.failed.load(Relaxed), 1);
+    assert!(
+        c.log.lock().unwrap()[0]
+            .detail
+            .contains("changed after review")
+    );
+    assert_eq!(fs::read(original).unwrap(), b"previous");
+    assert_eq!(fs::read(&f.target).unwrap(), b"switched");
+    assert_eq!(fs::read(&f.job.sources[0]).unwrap(), b"incoming");
+}
+
+#[test]
 fn device_unavailable_through_rollback_reports_recovery_path() {
     let f = Fixture::new();
     let c = f.attempt(Some(Fault::Offline));

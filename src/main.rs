@@ -35,6 +35,15 @@ enum Msg {
 fn show(web: &wry::WebView, v: Value) {
     let _ = web.evaluate_script(&format!("window.receive({v})"));
 }
+fn window_builder() -> WindowBuilder {
+    WindowBuilder::new()
+        .with_title("Hikyaku · 飛脚")
+        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+        .with_inner_size(LogicalSize::new(774, 584))
+        .with_min_inner_size(LogicalSize::new(650, 530))
+        .with_decorations(false)
+        .with_undecorated_shadow(true)
+}
 fn main() {
     // Portable package smoke test. Never start WebView, IPC, update checks or Explorer.
     if std::env::args_os()
@@ -60,14 +69,8 @@ fn main() {
         return;
     }
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("Hikyaku · 飛脚")
+    let window = window_builder()
         .with_visible(true)
-        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
-        .with_inner_size(LogicalSize::new(774, 584))
-        .with_min_inner_size(LogicalSize::new(650, 530))
-        .with_decorations(false)
-        .with_undecorated_shadow(true)
         .build(&event_loop)
         .unwrap();
     let proxy = event_loop.create_proxy();

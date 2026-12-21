@@ -420,6 +420,7 @@ mod published_tests {
             modified: 0,
             approved: None,
             approved_id: None,
+            source_version: None,
         }];
         let journal = Journal::start(&jobs, &job, &items, &dest).unwrap();
         let record = if legacy {
@@ -559,6 +560,7 @@ fn recover_between_replacement_renames() {
     let items = [Item {
         approved: None,
         approved_id: None,
+        source_version: None,
         src: src.clone(),
         dst: target.clone(),
         len: 11,

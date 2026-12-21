@@ -2,9 +2,9 @@
 
 **Updated 21 December 2026 · 0.2 preview · Distribution on hold**
 
-**22 of 29 items complete (76%)** · Safety 8/9 · Explorer and updates 6/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
+**23 of 29 items complete (79%)** · Safety 8/9 · Explorer and updates 7/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
 
-**Next goal · 80%** requires 24 completed items (83% rounded). Prioritize visible reminder and focus checks when the desktop accepts notifications, then finish the live Explorer scenarios on disposable files.
+**Next goal · 80%** requires 24 completed items (83% rounded). One milestone remains to cross that threshold. Live Explorer cut and desktop destination trials still need an isolated desktop and disposable files.
 
 **Post-restart audit** · [The 21 December checks passed](docs/notes.md#21-december-2026--post-restart-audit) for 62,061 benchmark and device outputs, six stopped partials, the Explorer fixture and seven sets of recovery tests. This is a separate release check. The earlier missing-file incident remains open.
 
@@ -30,7 +30,7 @@
 - [x] Add manual checks and optional daily GitHub checks while Hikyaku is open or minimized.
 - [x] Implement a small bottom-right update notice after a file copy or cut. Limit reminders to once per day.
 - [x] Verify hidden reminder geometry on both 150% monitors and suppression while Windows reports busy.
-- [ ] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled. Hidden windows passed dismissal, opt-out and focus checks at 96 and 144 DPI. Windows still reported busy for the visible test.
+- [x] Verify visible dismissal and focus with the window minimized, at other scaling levels and with reminders disabled. [Native samples](docs/notes.md#21-december-2026--minimized-reminders-and-conflict-review) passed at 96 and 144 DPI layout sizes. The real release and automatic delivery check remains separate.
 - [x] Revalidate the original Explorer action and file selection at transfer start and the clipboard and folder after conflict review.
 - [ ] Validate live automatic Ctrl+C and Ctrl+X followed by paste, including stale selections, Explorer tabs, desktop destinations, conflicting names and cancellation. [Two-tab automatic copy, Keep both, Cancel, stale tab and stale clipboard checks passed](docs/explorer.md#two-tab-copy-trial). Live automatic cut and desktop pastes remain open.
 - [x] Investigate a supported on-demand Explorer extension for context menus and drag-and-drop. [Document the supported actions](docs/explorer.md) and preserve a direct Explorer fallback. The extension itself is proposed.

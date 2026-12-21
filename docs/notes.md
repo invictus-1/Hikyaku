@@ -2,6 +2,18 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Minimized reminders and conflict review
+
+**Visible samples** · A manual Windows test minimized the native Hikyaku window and sent a synthetic file-selection event with reminders disabled. No automatic reminder or update check ran. The test used the production window builder and notification renderer without initializing WebView2 or opening the clipboard. Two labeled manual samples used different layout sizes on the same monitor. The 356 × 76 sample faded out in 6.36 seconds. The 534 × 114 sample closed after a test click on × at 1.61 seconds. Both kept a 16 logical pixel inset from the work area, refused a duplicate notice, and left the host minimized. Foreground window and clipboard sequence stayed unchanged.
+
+**Limits** · Windows reported busy. Only the explicit test samples were shown. Normal delivery and Settings previews continue to respect the Windows notification state. The next release test needs a real stable release and an older installed build.
+
+**File changes during review** · A matching length and last-write timestamp alone could identify a substituted source as the scanned file. Moves now record the source identity during planning. Copies with conflicts under Ask or Replace older capture it before review or dispatch. The worker compares file ID, volume and [Windows change time](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info) on its open source handle before staging. Ordinary copies to empty destinations avoid the extra source handle. Replace older also revalidates the destination identity before renaming the prior version.
+
+The [isolated regression tests](../src/replacement_tests.rs) retained both inputs and the existing destination when a source was swapped for one with the same size and modification time. Replace and Keep both each rejected the swap before writing data, including on Resume. An older substituted destination was refused. An unchanged older destination was replaced with its previous version retained and rechecked. The cut test exercised planning and journal serialization only.
+
+An independent Python check compared the retained source, destination, partial and backup files against expected names, lengths and SHA-256 digests. All 46 files across 14 cases matched.
+
 ## 21 December 2026 · Post-restart audit
 
 The read-only audit ran after a normal Windows restart. All five published NVMe timing logs matched the local datasets and predated the estimated boot time. The audit regenerated the expected data independently and compared paths, file lengths and primary-stream SHA-256 digests. All sources and 60,993 outputs passed across 155 runs.

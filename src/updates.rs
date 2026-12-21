@@ -239,8 +239,12 @@ mod tests {
     static DESKTOP: Mutex<()> = Mutex::new(());
     unsafe extern "C" {
         fn prepare_update(monitor: HMONITOR, version: *const u16) -> HWND;
+        fn test_update_sample(monitor: HMONITOR, dpi: u32) -> HWND;
     }
     fn check_layout(popup: HWND, monitor: HMONITOR) {
+        check_scaled_layout(popup, monitor, unsafe { GetDpiForWindow(popup) } as i32);
+    }
+    fn check_scaled_layout(popup: HWND, monitor: HMONITOR, dpi: i32) {
         unsafe {
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -253,7 +257,6 @@ mod tests {
             );
             let mut r = RECT::default();
             assert_ne!(GetWindowRect(popup, &mut r), 0);
-            let dpi = GetDpiForWindow(popup) as i32;
             let px = |n: i32| (n * dpi + 48) / 96;
             let work = info.rcWork;
             assert_eq!((r.right - r.left, r.bottom - r.top), (px(356), px(76)));
@@ -359,6 +362,109 @@ mod tests {
             assert_eq!(GetClipboardSequenceNumber(), seq);
         }
     }
+    #[test]
+    #[ignore = "manual desktop test with two visible, labeled samples and a minimized native host"]
+    fn minimized_samples() {
+        use tao::platform::windows::{
+            EventLoopBuilderExtWindows, WindowBuilderExtWindows, WindowExtWindows,
+        };
+        let _exclusive = DESKTOP.lock().unwrap();
+        let event_loop = tao::event_loop::EventLoopBuilder::<Msg>::with_user_event()
+            .with_any_thread(true)
+            .build();
+        unsafe {
+            let prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            assert!(!prior.is_null());
+            let seq = GetClipboardSequenceNumber();
+            let foreground = GetForegroundWindow();
+            let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY);
+            let window = crate::window_builder()
+                .with_visible(false)
+                .with_focused(false)
+                .with_focusable(false)
+                .with_skip_taskbar(true)
+                .build(&event_loop)
+                .unwrap();
+            let host = window.hwnd() as HWND;
+            ShowWindow(host, SW_SHOWMINNOACTIVE);
+            assert_ne!(IsIconic(host), 0);
+            assert_eq!(GetForegroundWindow(), foreground);
+            // Exercise the same file-selection event with reminders disabled.
+            // The event is synthetic. No real clipboard selection or preferences change.
+            let mut updates = Updates {
+                prefs: Preferences {
+                    latest: "99.0.0".into(),
+                    reminders: false,
+                    checked: now(),
+                    ..Default::default()
+                },
+                busy: false,
+                error: None,
+                wake: Instant::now() + Duration::from_secs(3600),
+            };
+            let wake = updates.wake;
+            updates.handle("file", &Value::Null, None, event_loop.create_proxy());
+            assert_eq!(updates.wake, wake);
+            assert_eq!(updates.prefs.reminded, 0);
+            assert!(!updates.busy && updates.error.is_none());
+            for dpi in [96, 144] {
+                let start = Instant::now();
+                let popup = test_update_sample(monitor, dpi);
+                assert!(!popup.is_null() && IsWindowVisible(popup) != 0);
+                assert!(test_update_sample(monitor, dpi).is_null());
+                check_scaled_layout(popup, monitor, dpi as i32);
+                assert_eq!(
+                    SendMessageW(popup, WM_MOUSEACTIVATE, 0, 0),
+                    MA_NOACTIVATE as isize
+                );
+                let mut faded = false;
+                let mut clicked = false;
+                while IsWindow(popup) != 0 && start.elapsed() < Duration::from_secs(10) {
+                    assert_ne!(IsIconic(host), 0);
+                    assert_eq!(
+                        GetForegroundWindow(),
+                        foreground,
+                        "foreground changed during sample"
+                    );
+                    let mut alpha = 255;
+                    assert_ne!(
+                        GetLayeredWindowAttributes(popup, null_mut(), &mut alpha, null_mut()),
+                        0
+                    );
+                    faded |= alpha < 255;
+                    if dpi == 144 && start.elapsed() >= Duration::from_millis(1600) {
+                        let mut r = RECT::default();
+                        assert_ne!(GetClientRect(popup, &mut r), 0);
+                        SendMessageW(popup, WM_LBUTTONUP, 0, (r.right - 30) as isize | (30 << 16));
+                        clicked = true;
+                        break;
+                    }
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(IsWindow(popup), 0);
+                assert_eq!(GetForegroundWindow(), foreground);
+                assert_ne!(IsIconic(host), 0);
+                if dpi == 96 {
+                    assert!(faded && start.elapsed() >= Duration::from_millis(5900));
+                } else {
+                    assert!(clicked && !faded);
+                }
+                println!(
+                    "Dismissed in {:?}. Fade {faded}, close click {clicked}, host remained minimized.",
+                    start.elapsed()
+                );
+            }
+            assert_eq!(GetClipboardSequenceNumber(), seq);
+            drop(window);
+            SetThreadDpiAwarenessContext(prior);
+        }
+    }
+
     #[test]
     #[ignore = "displays a six-second preview on the interactive Windows desktop"]
     fn desktop_preview() {

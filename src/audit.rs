@@ -234,6 +234,7 @@ fn previous_version_is_checked_independently_including_named_streams() {
         modified: 0,
         approved: None,
         approved_id: None,
+        source_version: None,
     }];
     let journal = Journal::start(&jobs, &job, &items, &root).unwrap();
     let proof = previous_proof(
@@ -322,6 +323,7 @@ fn missing_move_destination_and_retained_source_are_reported_separately() {
         modified: 0,
         approved: None,
         approved_id: None,
+        source_version: None,
     }];
     // Model a completed move with missing files without removing anything.
     let journal = Journal::start(&jobs, &job, &items, &root).unwrap();

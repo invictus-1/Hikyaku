@@ -317,12 +317,50 @@ fn numbered(p: &Path, n: usize) -> PathBuf {
 fn normalized(path: &Path) -> String {
     path.to_string_lossy().to_uppercase()
 }
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+struct SourceVersion {
+    file: u64,
+    volume: u32,
+    changed: i64,
+}
+
+impl SourceVersion {
+    fn read(file: &File) -> io::Result<Self> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        let mut basic = FILE_BASIC_INFO::default();
+        // Take both readings from the same open file, never from a second path lookup.
+        unsafe {
+            if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0
+                || GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileBasicInfo,
+                    (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                    std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+                ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let file = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+        if file == 0 {
+            return Err(issue("Windows did not supply a source file ID"));
+        }
+        Ok(Self {
+            file,
+            volume: info.dwVolumeSerialNumber,
+            changed: basic.ChangeTime,
+        })
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Item {
     src: PathBuf,
     dst: PathBuf,
     len: u64,
     modified: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_version: Option<SourceVersion>,
     #[serde(default)]
     approved: Option<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,6 +415,13 @@ impl Plan<'_> {
                 self.ctrl.total.fetch_add(m.len(), Relaxed);
                 self.ctrl.count.fetch_add(1, Relaxed);
                 self.items.push(Item {
+                    source_version: if matches!(self.job.mode, Mode::Move) {
+                        open(&src, false)
+                            .and_then(|file| SourceVersion::read(&file))
+                            .ok()
+                    } else {
+                        None
+                    },
                     src,
                     dst,
                     len: m.len(),
@@ -509,7 +554,7 @@ fn prepare(
     if matches!(job.conflict, Conflict::Replace) {
         return Err(issue("Replacement requires conflict review"));
     }
-    if !test && matches!(job.conflict, Conflict::Ask) {
+    if !test && matches!(job.conflict, Conflict::Ask | Conflict::Newer) {
         let mut collisions = vec![];
         for item in &mut plan.items {
             c.checkpoint()?;
@@ -531,6 +576,14 @@ fn prepare(
             };
             item.approved = Some((existing.len(), existing.last_write_time()));
             item.approved_id = reviewed.as_ref().and_then(|f| identity(f).ok());
+            if !matches!(job.mode, Mode::Move) {
+                item.source_version = open(&item.src, false)
+                    .and_then(|file| SourceVersion::read(&file))
+                    .ok();
+            }
+            if matches!(job.conflict, Conflict::Newer) {
+                continue;
+            }
             collisions.push(Collision {
                 source: item.src.clone(),
                 target: item.dst.clone(),
@@ -538,7 +591,9 @@ fn prepare(
                 existing: existing.len(),
             });
         }
-        resolved.conflict = if collisions.is_empty() {
+        resolved.conflict = if matches!(job.conflict, Conflict::Newer) {
+            Conflict::Newer
+        } else if collisions.is_empty() {
             Conflict::Skip
         } else {
             c.checkpoint()?;
@@ -672,6 +727,7 @@ fn dispatch(
                             expected: manifest.map_or(job.expected.as_str(), |hashes| &hashes[*i]),
                             index: *i,
                             modified: item.modified,
+                            source_version: item.source_version,
                             approved: item.approved,
                             approved_id: item.approved_id,
                             journal,
@@ -828,6 +884,7 @@ struct Task<'a> {
     expected: &'a str,
     index: usize,
     modified: u64,
+    source_version: Option<SourceVersion>,
     approved: Option<(u64, u64)>,
     approved_id: Option<(u64, u32)>,
     journal: Option<&'a Journal>,
@@ -1059,6 +1116,18 @@ fn process(
             return Ok(());
         }
     }
+    // A path can be replaced while the conflict dialog is open, even with
+    // identical size and last-write time. Check the handle we will actually use.
+    if moving || task.approved.is_some() || task.source_version.is_some() {
+        let scanned = task.source_version.ok_or_else(|| {
+            issue("No saved source identity. Review both files and start a new transfer.")
+        })?;
+        if SourceVersion::read(&src)? != scanned {
+            return Err(issue(
+                "Source changed since scan. Review the files and start a new transfer.",
+            ));
+        }
+    }
     // Small and medium files can hash concurrently across file workers.
     // Avoid scheduling every 1 MiB block onto a second thread pool too.
     let single_worker = c.workers.load(Relaxed) == 1;
@@ -1174,7 +1243,10 @@ fn process(
     let mut backup = None;
     let replacing =
         matches!(job.conflict, Conflict::Newer | Conflict::Replace) && e.target.try_exists()?;
-    if matches!(job.conflict, Conflict::Replace) && task.approved.is_some() && !replacing {
+    if matches!(job.conflict, Conflict::Replace | Conflict::Newer)
+        && task.approved.is_some()
+        && !replacing
+    {
         return Err(issue(
             "Reviewed destination disappeared. Inspect the folder before retrying.",
         ));
@@ -1182,9 +1254,8 @@ fn process(
     if replacing {
         let mut old = open(&e.target, true)?;
         let meta = old.metadata()?;
-        if matches!(job.conflict, Conflict::Replace)
-            && (task.approved != Some((meta.len(), meta.last_write_time()))
-                || task.approved_id != Some(identity(&old)?))
+        if task.approved != Some((meta.len(), meta.last_write_time()))
+            || task.approved_id != Some(identity(&old)?)
         {
             return Err(issue(
                 "Destination changed after review. Existing file kept.",
