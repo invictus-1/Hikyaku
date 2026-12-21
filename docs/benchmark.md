@@ -88,6 +88,39 @@ python -B tools/device_trial.py X:\ --audit Hikyaku-trial-<number>
 python -B tools/report.py --usb docs/usb.jsonl local/usb-report.html
 ```
 
+## Verified transfer optimizations
+
+On 21 December 2026 we compared Hikyaku builds on one Windows 11 NVMe volume. Each timed job used BLAKE3, full read-back, the same flushes, a recovery journal and conflict review with an empty destination. Inputs were warm. Independent SHA-256 checks matched all 49,216 outputs immediately and on a separate reread. The 57 trials below did not rerun TeraCopy or Shell.
+
+**Small-file concurrency.** [Five rotations](small-workers.jsonl) placed each worker count in each position once. Copying 1,200 files of 8 KiB took 3.712, 2.565, 3.455, 3.749 and 3.711 seconds at the median with 2, 4, 8, 16 and 32 workers respectively. Four workers led four rounds. Eight led one. Keep automatic scheduling unchanged.
+
+**Paired builds.** The first build alternated over eight pairs per workload. Small jobs used four workers. The pipeline job used one automatic file worker with parallel reads and a 64 MiB file plus 137 bytes to exercise the final short block. Peak memory is the median peak working set of the benchmark process.
+
+| Workload and build | Median operation, s (range) | Median CPU, s | Peak MiB | Pairs won |
+| --- | ---: | ---: | ---: | ---: |
+| [Small](small-pairs.jsonl), original | 2.758 (2.418–3.441) | 3.094 | 9.39 | 3 |
+| Small, handle query | 2.679 (2.026–3.238) | 2.875 | 9.39 | 5 |
+| [Pipeline](pipeline-pairs.jsonl), handle query | 0.0816 (0.0747–0.1068) | 0.125 | 33.22 | 2 |
+| Pipeline, buffer reuse | 0.0782 (0.0726–0.0798) | 0.133 | 25.18 | 6 |
+
+The small-file median fell about 2.9% and CPU time fell 7.1%. The largest gain was in pipeline memory, down about 8 MiB (24%). Pipeline CPU time rose slightly. Timing ranges overlap. These measurements cannot predict speeds on another drive or establish a new ranking against TeraCopy.
+
+| Engine source | SHA-256 of the measured release helper |
+| --- | --- |
+| Original engine at 5d0d603 | `f5b050ff82e2dcce55c02f98be0f4f7378bc3acfe9846b88cf6a439b25b4b3ba` |
+| Handle query at 30fd531 | `6ead13073337e335176a21ef7be1a672d98d51cbf631c744683ef96101b97e67` |
+| Buffer reuse at f107a19 | `89f57495e9a49d9045a7d5ee0cbcbd57ef0440e4eae9681ade7eb03824ec3f7e` |
+
+To reproduce with separate trusted release helpers, use the current harness. Point CARGO_TARGET_DIR to the build under test and replace PRIOR with the earlier bench.exe for each pair. All trial directories are retained.
+
+~~~powershell
+python -B tools/compare.py --small-workers --rounds 5
+python -B tools/compare.py --baseline PRIOR --pair-workload small --rounds 8
+python -B tools/compare.py --baseline PRIOR --pair-workload pipeline --rounds 8
+~~~
+
+For a new local trial use the same workload and round count with `--audit-only local/bench-TAG` instead of `--baseline PRIOR`. On the original PC use `python -B tools/restart_audit.py --optimizations` after a normal restart to audit these three published logs and all corresponding files. Add `--same-session` for an ordinary reread.
+
 ## Mixed-workload worker sweep
 
 [36 rotation trials](mixed-workers.jsonl) used the same 240-file fixture, BLAKE3 verification, file flushes, conflict review and the original release helper. The six rounds place each worker count in every position once. All 8,640 outputs passed immediate verification and a separate regenerated-data audit.

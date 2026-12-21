@@ -18,6 +18,7 @@ BASE = Path("local").resolve()
 EXE = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release/examples/bench.exe").resolve()
 APPS = ["shell", "tera", "Off", "tera-verify", "BLAKE3"]
 WORKERS = ["1", "2", "4", "8", "16", "32"]
+SMALL_WORKERS = ["2", "4", "8", "16", "32"]
 PAIR = ["baseline", "candidate"]
 
 
@@ -44,6 +45,7 @@ def payloads(name):
     """The same deterministic bytes feed fixture creation and read-only audits."""
     rng = random.Random(73)
     sizes = {"large": [1024*MiB],
+             "pipeline": [64*MiB+137],
              "small": [8192] * 1200,
              "mixed": [512, 8192, 65536, 512*1024, MiB, 4*MiB]*40}[name]
     def chunks(n):
@@ -52,7 +54,7 @@ def payloads(name):
             yield rng.randbytes(size)
             n -= size
     for i, n in enumerate(sizes):
-        folder = Path() if name == "large" else Path(f"group-{i%16:02}")
+        folder = Path() if name in ("large", "pipeline") else Path(f"group-{i%16:02}")
         yield folder / f"part-{i:04}.bin", n, chunks(n)
 
 
@@ -108,7 +110,8 @@ def manifest(root):
     return data
 
 
-def audit_only(folder, rounds, automatic, mixed_workers=False, paired=False):
+def audit_only(folder, rounds, automatic=False, mixed_workers=False, paired=False, small_workers=False,
+               pair_workload=None):
     """No launches or writes. Derive the required runs independently of the logs."""
     root = plain(folder).resolve(strict=True)
     if root.parent != BASE or not root.name.startswith(("bench-", "automatic-")):
@@ -117,6 +120,10 @@ def audit_only(folder, rounds, automatic, mixed_workers=False, paired=False):
     engines = WORKERS if mixed_workers else ["BLAKE3"] if automatic else APPS
     if paired:
         engines = PAIR
+    if small_workers:
+        workloads, engines = ("small",), SMALL_WORKERS
+    if pair_workload:
+        workloads, engines = (pair_workload,), PAIR
     required = {f"run-{i}-{name}-{key}" for i in range(rounds)
                 for name in workloads for key in engines}
     actual = {p.name for p in root.glob("run-*")}
@@ -184,21 +191,29 @@ def teracopy(folder, src, dst, verify, count, timeout=180):
                     algorithm=json.loads(runs[0][3])["hash"])
 
 
-def benchmark(root, rounds, tune, automatic=False, review=False, mixed_workers=False, baseline=None):
+def benchmark(root, rounds, tune, automatic=False, review=False, mixed_workers=False, baseline=None,
+              small_workers=False, pair_workload=None):
     if not EXE.is_file():
         raise ValueError("Build the release bench example first")
     root.mkdir(parents=True)
     if baseline and (not baseline.is_file() or baseline.samefile(EXE)):
         raise ValueError("Choose a separate baseline benchmark helper")
-    if mixed_workers or baseline:
+    if pair_workload and not baseline:
+        raise ValueError("Specify a trusted earlier helper for paired trials")
+    if mixed_workers or baseline or small_workers:
         tune = review = True
     if not tune and not automatic:
         portable(root / "tera", False)
         portable(root / "tera-verify", True)
-    for name in (["mixed"] if mixed_workers or baseline else ["small", "mixed", "large"]):
+    workloads = ["mixed"] if mixed_workers or baseline else ["small", "mixed", "large"]
+    if small_workers or pair_workload:
+        workloads = [pair_workload or "small"]
+    for name in workloads:
         src = root / "source" / name
         size, count = fixture(src, name)
-        expected = manifest(src)
+        expected = reference(name)
+        if manifest(src) != expected:
+            raise ValueError("Generated source failed independent verification")
         apps = WORKERS if tune and name != "large" else APPS
         if tune and name == "large":
             apps = ["1", "0"]
@@ -206,9 +221,13 @@ def benchmark(root, rounds, tune, automatic=False, review=False, mixed_workers=F
             apps = ["BLAKE3"]
         if baseline:
             apps = PAIR
+        if small_workers:
+            apps = SMALL_WORKERS
         for trial in range(rounds):
             order = apps[trial % len(apps):] + apps[:trial % len(apps)]
             for key in order:
+                if (small_workers or pair_workload) and manifest(src) != expected:
+                    raise ValueError("Source changed before timed copy")
                 dst = root / f"run-{trial}-{name}-{key}"
                 dst.mkdir()
                 if key.startswith("tera"):
@@ -218,6 +237,8 @@ def benchmark(root, rounds, tune, automatic=False, review=False, mixed_workers=F
                     policy = "ask" if automatic or review else "skip"
                     helper = baseline if key == "baseline" else EXE
                     workers = "4" if baseline else key if tune else "0"
+                    if name == "pipeline":
+                        workers = "0"  # One auto file worker with parallel block reads.
                     with subprocess.Popen([helper, "BLAKE3" if tune else key, src, dst,
                                            workers, policy],
                                           stdout=subprocess.PIPE) as proc:
@@ -226,6 +247,8 @@ def benchmark(root, rounds, tune, automatic=False, review=False, mixed_workers=F
                         if proc.returncode:
                             raise RuntimeError(f"{key} failed with exit code {proc.returncode}")
                         result = json.loads(stdout)
+                        if (small_workers or pair_workload) and result["workers"] != (int(workers) or 1):
+                            raise ValueError("Requested and actual worker counts differ")
                         result.update(wall=elapsed, **process_cost(proc))
                         if key != "shell":
                             result["conflict"] = policy
@@ -246,7 +269,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--tune", action="store_true")
     parser.add_argument("--mixed-workers", action="store_true", help="Sweep 1 to 32 workers on verified mixed files with conflict review")
-    parser.add_argument("--baseline", type=Path, help="Alternate a trusted earlier bench.exe with the current build, using 4 workers on mixed files")
+    parser.add_argument("--small-workers", action="store_true", help="Sweep 2 to 32 workers on verified 8 KiB files with conflict review")
+    parser.add_argument("--pair-workload", choices=("small", "mixed", "pipeline"),
+                        help="Choose a verified paired workload. The default with --baseline is mixed.")
+    parser.add_argument("--baseline", type=Path, help="Alternate a trusted earlier bench.exe with the current build")
     parser.add_argument("--automatic", action="store_true", help="Just Hikyaku with collision review enabled and BLAKE3 verification")
     parser.add_argument("--review", action="store_true", help="Use Hikyaku's collision review during the full comparison")
     parser.add_argument("--rounds", type=int, default=5)
@@ -254,14 +280,18 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("Choose a positive number of rounds")
-    if sum((args.automatic, args.tune, args.review, args.mixed_workers, bool(args.baseline))) > 1:
+    if args.pair_workload and not args.audit_only and not args.baseline:
+        parser.error("--pair-workload needs --baseline for new trials")
+    if sum((args.automatic, args.tune, args.review, args.mixed_workers, args.small_workers,
+            bool(args.baseline or args.pair_workload))) > 1:
         parser.error("Choose one benchmark mode")
     if args.audit_only:
         if args.tune:
             parser.error("Read-only audit supports comparison and automatic runs")
-        audit_only(args.audit_only, args.rounds, args.automatic, args.mixed_workers, bool(args.baseline))
+        audit_only(args.audit_only, args.rounds, args.automatic, args.mixed_workers, bool(args.baseline),
+                   args.small_workers, args.pair_workload)
         raise SystemExit(0)
     destination = BASE / f"bench-{time.time_ns()}"
     print(destination.name, flush=True)
     benchmark(destination, args.rounds, args.tune, args.automatic, args.review, args.mixed_workers,
-              args.baseline.resolve() if args.baseline else None)
+              args.baseline.resolve() if args.baseline else None, args.small_workers, args.pair_workload)

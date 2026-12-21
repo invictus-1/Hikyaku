@@ -17,6 +17,25 @@ import storage_matrix
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_verified_comparisons_match_rotation_and_payload(self):
+        for name, rounds, options in restart_audit.OPTIMIZATIONS:
+            log = ROOT / "docs" / (name + ".jsonl")
+            rows = [json.loads(line) for line in log.read_text(encoding="utf8").splitlines()]
+            sweep = options.get("small_workers")
+            engines = compare.SMALL_WORKERS if sweep else compare.PAIR
+            workload = options.get("pair_workload", "small")
+            files, size = (1, 64*compare.MiB+137) if workload == "pipeline" else report.WORK["small"]
+            self.assertEqual(len(rows), rounds * len(engines))
+            for position, row in enumerate(rows):
+                trial, step = divmod(position, len(engines))
+                engine = engines[(trial+step) % len(engines)]
+                workers = int(engine) if sweep else 1 if workload == "pipeline" else 4
+                self.assertEqual((row["trial"], row["engine"], row["workers"]), (trial+1, engine, workers))
+                self.assertEqual((row["files"], row["bytes"], row["workload"]), (files, size, workload))
+                self.assertEqual((row["storage"], row["conflict"]), (5, "ask"))
+                for metric in ("flush_workers", "verify_workers"):
+                    self.assertGreater(row["phase_seconds"][metric], 0)
+
     def test_cross_report_matches_checked_in_results(self):
         source = ROOT / "docs" / "cross-volume.jsonl"
         chart = ROOT / "docs" / "cross-volume.html"

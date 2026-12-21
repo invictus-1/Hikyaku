@@ -2,6 +2,14 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Verified copy tuning
+
+**Small files** · For Skip and Keep both copies, Hikyaku checks the open source handle for one unnamed data stream of the expected size. The [Windows stream record layout](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_stream_info) specifies the alignment, byte count and next-entry offset. An unsuccessful query, unexpected size or name, extra entry or insufficient space falls back to full enumeration. Moves, replacements and recovery checks still use the existing enumeration. The program retains every flush and destination read-back.
+
+**Large files** · The pipeline now borrows the worker's block and allocates one spare. Tests exercised a final short block, a failed write, another read using the same buffer, pausing and cancellation. The [paired results](benchmark.md#verified-transfer-optimizations) show an 8 MiB reduction in median peak working set. The NVMe worker counts stay unchanged.
+
+**Evidence** · 75 selected release tests, formatting, Clippy with warnings denied and seven benchmark tests passed. Tests included an ordinary file with up to 12 named streams and a verified copy and recheck with an empty stream, a Unicode stream name, a multi-block stream and Zone.Identifier. A separate SHA-256 check covered 325 file-test outputs, in addition to the 49,216 benchmark copies. The new measurements are from this session. A post-restart audit remains open. No new live moves, replacements, Explorer routing, security changes or public binaries were part of this pass.
+
 ## 21 December 2026 · Package and rebuild
 
 **Build** · The local unsigned x64 preview and its source kit both identify [04ac0ca617e4](https://github.com/invictus-1/Hikyaku/tree/04ac0ca617e4851d866bb77e5bba4b8379c00883). Both ZIP sidecars, internal inventories and CRC checks passed. The Windows archive contained nine entries. The source archive contained 105 project files matching the Git objects, 133 registry archives matching Cargo.lock and two records. The previous executable stayed byte-for-byte intact. No previous code ran during packaging.

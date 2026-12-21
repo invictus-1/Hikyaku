@@ -1,4 +1,4 @@
-"""Read-only Windows audit of the five retained NVMe benchmark suites.
+"""Read-only Windows audit of retained NVMe benchmark suites.
 
 Use from the repository root. No transfers, cleanup, reboots or startup entries.
 """
@@ -11,20 +11,25 @@ import time
 from compare import BASE, audit_only, plain
 
 
-# Published log, number of rotations, automatic-only, worker sweep, paired builds.
+# Published log, number of rotations and read-only audit options.
 SUITES = (
-    ("review", 5, False, False, False),
-    ("automatic", 5, True, False, False),
-    ("mixed-workers", 6, False, True, False),
-    ("mixed-pairs", 10, False, False, True),
-    ("phases", 3, True, False, False),
+    ("review", 5, {}),
+    ("automatic", 5, {"automatic": True}),
+    ("mixed-workers", 6, {"mixed_workers": True}),
+    ("mixed-pairs", 10, {"paired": True}),
+    ("phases", 3, {"automatic": True}),
+)
+OPTIMIZATIONS = (
+    ("small-workers", 5, {"small_workers": True}),
+    ("small-pairs", 8, {"pair_workload": "small"}),
+    ("pipeline-pairs", 8, {"pair_workload": "pipeline"}),
 )
 
 
-def retained():
+def retained(suites=SUITES):
     docs = Path(__file__).resolve().parents[1] / "docs"
     logs = {name: (docs / (name + ".jsonl")).read_bytes().splitlines()
-            for name, *_ in SUITES}
+            for name, *_ in suites}
     found = {}
     for folder in plain(BASE).iterdir():
         if not re.fullmatch(r"(bench|automatic)-[0-9]{12,}", folder.name):
@@ -55,17 +60,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--same-session", action="store_true",
                         help="Allow an ordinary reread without evidence of a restart")
+    parser.add_argument("--optimizations", action="store_true",
+                        help="Check only the small-file and pipeline comparison suites")
     args = parser.parse_args()
-    found = retained()
+    suites = OPTIMIZATIONS if args.optimizations else SUITES
+    found = retained(suites)
     uptime = ctypes.WinDLL("kernel32").GetTickCount64
     uptime.restype = ctypes.c_uint64
     times = [(folder / "results.jsonl").stat().st_mtime_ns for folder in found.values()]
     if not args.same_session and not logs_precede_boot(times, time.time_ns(), uptime()):
         parser.error("At least one result log is too recent for this boot. Wait for a normal restart.")
-    for name, rounds, automatic, workers, paired in SUITES:
+    for name, rounds, options in suites:
         print("Checking", name, flush=True)
-        audit_only(found[name], rounds, automatic, workers, paired)
-    print("Five suites passed.", "Ordinary reread only." if args.same_session
+        audit_only(found[name], rounds, **options)
+    print(len(suites), "suites passed.", "Ordinary reread only." if args.same_session
           else "The published trial logs predate the estimated Windows boot time.")
 
 
