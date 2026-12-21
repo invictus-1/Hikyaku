@@ -2,6 +2,55 @@ use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+fn pipeline_reuses_dirty_buffers_across_short_reads_and_errors() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = PathBuf::from("local").join(format!("pipeline-{stamp}"));
+    fs::create_dir_all(&root).unwrap();
+    let src = root.join("source.bin");
+    let out = root.join("copy.bin");
+    let data: Vec<u8> = (0..(4096 * 5 + 17)).map(|i| (i % 223) as u8).collect();
+    File::create_new(&src).unwrap().write_all(&data).unwrap();
+    let mut input = File::open(&src).unwrap();
+    let mut dst = File::create_new(&out).unwrap();
+    let c = Control::default();
+    let mut buf = [0xa5; 4096];
+    let digest = pipeline(&mut input, Some(&mut dst), &mut buf, "BLAKE3", &c, &c.bytes).unwrap();
+    dst.sync_all().unwrap();
+    assert_eq!(digest, blake3::hash(&data).to_hex().as_str());
+    assert_eq!(c.bytes.load(Relaxed), data.len() as u64);
+    assert_eq!(fs::read(&out).unwrap(), data);
+    dst.rewind().unwrap();
+    assert_eq!(
+        pipeline(&mut dst, None, &mut buf, "BLAKE3", &c, &c.checked).unwrap(),
+        digest
+    );
+    assert_eq!(c.checked.load(Relaxed), data.len() as u64);
+    // A write failure must wake the reader and release the borrowed block.
+    input.rewind().unwrap();
+    let mut readonly = File::open(&out).unwrap();
+    assert!(
+        pipeline(
+            &mut input,
+            Some(&mut readonly),
+            &mut buf,
+            "Off",
+            &c,
+            &c.bytes
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&out).unwrap(), data);
+    input.rewind().unwrap();
+    assert_eq!(
+        pipeline(&mut input, None, &mut buf, "BLAKE3", &c, &c.checked).unwrap(),
+        digest
+    );
+}
+
+#[test]
 fn stop_during_review_blocks_late_choice() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

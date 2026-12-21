@@ -886,7 +886,7 @@ fn pump(
         && (alg == "BLAKE3" || alg == "Off")
         && let Some(counter) = counter
     {
-        return pipeline(input, output, buf.len(), alg, c, counter);
+        return pipeline(input, output, buf, alg, c, counter);
     }
     let mut digest = (alg != "Off").then(|| hasher(alg, parallel));
     loop {
@@ -913,23 +913,29 @@ fn pump(
 fn pipeline(
     src: &mut File,
     mut dst: Option<&mut File>,
-    chunk: usize,
+    first: &mut [u8],
     alg: &str,
     c: &Control,
     count: &AtomicU64,
 ) -> io::Result<String> {
     use std::sync::mpsc::sync_channel;
     let mut digest = (alg != "Off").then(|| hasher(alg, true));
+    // Borrow the worker's existing block. The scoped reader returns both
+    // mutable slices before this call ends, including on cancellation.
+    let mut spare = Vec::new();
+    spare
+        .try_reserve_exact(first.len())
+        .map_err(|_| issue("Insufficient pipeline memory"))?;
+    spare.resize(first.len(), 0u8);
     thread::scope(|scope| {
         let (recycle, pool) = sync_channel(2);
         let (send, recv) = sync_channel(1);
-        for _ in 0..2 {
-            recycle.send(vec![0u8; chunk]).unwrap();
-        }
+        recycle.send(first).unwrap();
+        recycle.send(spare.as_mut_slice()).unwrap();
         let reader = thread::Builder::new().spawn_scoped(scope, move || -> io::Result<()> {
-            while let Ok(mut block) = pool.recv() {
+            while let Ok(block) = pool.recv() {
                 c.checkpoint()?;
-                let n = src.read(&mut block)?;
+                let n = src.read(block)?;
                 if n == 0 || send.send((block, n)).is_err() {
                     break;
                 }
