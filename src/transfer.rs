@@ -1075,17 +1075,18 @@ fn process(
                         previous.display()
                     )));
                 }
+                let (length, expected) = s.previous_proof.as_ref().ok_or_else(|| {
+                    issue("No saved checksum for the previous version. Leave the backup in place.")
+                })?;
                 let mut backup = open(previous, true)?;
-                if let Some((length, expected)) = &s.previous_proof {
-                    let mut scratch = vec![0; 1 << 20];
-                    if backup.metadata()?.len() != *length
-                        || previous_proof(previous, &mut backup, alg, c, &mut scratch)? != *expected
-                    {
-                        return Err(issue(format!(
-                            "Previous version changed. Inspect {}",
-                            previous.display()
-                        )));
-                    }
+                let mut scratch = vec![0; 1 << 20];
+                if backup.metadata()?.len() != *length
+                    || previous_proof(previous, &mut backup, alg, c, &mut scratch)? != *expected
+                {
+                    return Err(issue(format!(
+                        "Previous version changed. Inspect {}",
+                        previous.display()
+                    )));
                 }
                 c.checkpoint()?;
                 rename(&backup, &e.target)?;

@@ -1,6 +1,8 @@
 #![cfg_attr(not(feature = "console"), windows_subsystem = "windows")]
 mod shell;
 mod updates;
+#[cfg(test)]
+mod window_tests;
 use hikyaku::{hash::NAMES, transfer::*};
 use serde_json::{Value, json};
 use std::{
@@ -44,6 +46,12 @@ fn window_builder() -> WindowBuilder {
         .with_decorations(false)
         .with_undecorated_shadow(true)
 }
+fn window_html() -> String {
+    include_str!("../ui/index.html")
+        .replace("@CSS@", include_str!("../ui/app.css"))
+        .replace("@SCENE@", include_str!("../assets/scene.svg"))
+        .replace("@SCRIPT@", include_str!("../ui/app.js"))
+}
 fn main() {
     // Portable package smoke test. Never start WebView, IPC, update checks or Explorer.
     if std::env::args_os()
@@ -76,10 +84,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
     let ipc = proxy.clone();
     let dd = proxy.clone();
-    let html = include_str!("../ui/index.html")
-        .replace("@CSS@", include_str!("../ui/app.css"))
-        .replace("@SCENE@", include_str!("../assets/scene.svg"))
-        .replace("@SCRIPT@", include_str!("../ui/app.js"));
+    let html = window_html();
     let profile =
         std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Hikyaku/WebView2"));
     let mut context = wry::WebContext::new(profile);

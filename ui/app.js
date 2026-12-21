@@ -467,6 +467,11 @@ function recovery(rows) {
     const route = document.createElement("div");
     route.className = "sub";
     route.textContent = clean(job.sources[0]) + (job.sources.length > 1 ? " + " + (job.sources.length-1) : "") + " → " + clean(job.destination);
+    const row = list.childElementCount;
+    button.id = "jobAction" + row;
+    info.id = "jobInfo" + row;
+    route.id = "jobRoute" + row;
+    button.setAttribute("aria-labelledby", [button.id, info.id, route.id].join(" "));
     card.append(button,info,route);
     button.onclick = () => {
       by("jobs").close();
@@ -682,14 +687,15 @@ function showConflicts(rows,moving) {
   text("duplicates", rows.length===1?"A file already exists":rows.length+" files already exist");
   const same = rows.some(r=>r.source===r.target);
   document.querySelector('[data-choice="replace"]').hidden=same || by("algorithm").value==="Off";
-  text("collisionInfo","Choose for all listed files. Keep both numbers the incoming copy. " +
+  text("collisionInfo","Choose for all listed files. Keep both adds a number to the incoming file. " +
     (same?"A file cannot replace itself.":by("algorithm").value==="Off"?"Replacement requires verification.":"Replace retains the old version beside the new one.")+
-    (moving?" Skipped sources stay in place.":""));
+    (moving?" Verified moves keep a recovery copy. Skipped sources stay in place.":""));
   const list=by("duplicatesList");
   list.replaceChildren();
   for(const r of rows){
     const card=document.createElement("div");
     card.className="item";
+    card.setAttribute("role","listitem");
     const name=document.createElement("b");
     name.textContent=clean(r.target);
     const info=document.createElement("div");
@@ -699,6 +705,7 @@ function showConflicts(rows,moving) {
     list.append(card);
   }
   by("conflicts").showModal();
+  list.scrollTop = 0;
 }
 window.receive = (v) => {
   if (v.confirmExit) {

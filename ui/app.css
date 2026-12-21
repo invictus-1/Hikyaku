@@ -144,6 +144,7 @@ button:disabled {
 }
 button:focus-visible,
 input:focus-visible,
+#duplicatesList:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

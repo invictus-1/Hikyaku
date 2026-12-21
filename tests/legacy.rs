@@ -91,3 +91,80 @@ fn old_publications_without_digests_are_never_verified_by_assumption() {
         assert_eq!(fs::read(dir.join("dest/old.txt")).unwrap(), b"old");
     }
 }
+
+#[test]
+fn incomplete_legacy_records_block_the_whole_batch_before_dispatch() {
+    for kind in ["swap", "review", "move"] {
+        let dir = PathBuf::from("local").join(format!(
+            "legacy-{}-{}-{}",
+            kind,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let root = dir.join("out");
+        fs::create_dir(&root).unwrap();
+        let first = dir.join("first.txt");
+        let last = dir.join("last.txt");
+        let backup = root.join("last.txt.hikyaku-abc-1-previous");
+        let write = |path: &PathBuf, data: &[u8]| {
+            fs::File::create_new(path).unwrap().write_all(data).unwrap();
+        };
+        write(&first, b"one");
+        write(&last, b"two");
+        write(&backup, b"unknown");
+        let item = |src: &PathBuf| {
+            json!({
+                "src":src, "dst":root.join(src.file_name().unwrap()), "len":3,
+                "modified":src.metadata().unwrap().last_write_time(), "approved":null
+            })
+        };
+        let mut second = item(&last);
+        if kind == "review" {
+            second["approved"] = json!([7, 123]);
+        }
+        let mode = if kind == "move" { "move" } else { "copy" };
+        let mut file = fs::File::create_new(dir.join(ID)).unwrap();
+        record(
+            &mut file,
+            json!({
+                "root":root,
+                "job":{"sources":[first,last],"destination":root,"mode":mode,"conflict":"newer",
+                       "algorithm":"BLAKE3","workers":1,"expected":""},
+                "items":[item(&first),second]
+            }),
+        );
+        if kind == "swap" {
+            record(&mut file, json!({"Swap":[1,backup]}));
+        }
+        drop(file);
+        let before = fs::read(dir.join(ID)).unwrap();
+        let reason = if kind == "swap" {
+            "No saved checksum"
+        } else {
+            "No saved source identity"
+        };
+        assert!(matches!(
+            &history(&dir).unwrap()[..],
+            [Pending::Unavailable {problem, ..}] if problem.contains(reason)
+        ));
+        let c = Control::default();
+        assert!(
+            resume(&dir, ID, &c)
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+        assert_eq!(c.bytes.load(Relaxed), 0);
+        assert_eq!(c.count.load(Relaxed), 0);
+        assert_eq!(fs::read(dir.join(ID)).unwrap(), before);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read(backup).unwrap(), b"unknown");
+        assert_eq!(fs::read(first).unwrap(), b"one");
+        assert_eq!(fs::read(last).unwrap(), b"two");
+    }
+}

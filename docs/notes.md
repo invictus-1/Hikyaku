@@ -2,6 +2,20 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Windows accessibility and older jobs
+
+**Native window** · An isolated WebView2 loaded the embedded page in a hidden 774 × 584 window at 150% scaling. The test used a fresh profile, requested renderer accessibility and intercepted page commands without dispatching transfers, changing preferences or listening for pastes. It selected Pine, Dusk and Snow and opened the update dialog in each theme. Windows UI Automation saw 14 expected controls across Settings, conflict review, stopped progress and Recovery. The stopped progress bar exposed a value of zero on a 0–100 range.
+
+The hidden top-level window exposed no children through UI Automation. The [native test](../src/window_tests.rs) now locates the WebView2 renderer inside its own window and checks its process ID before [reading controls](../tests/controls.ps1). Recovery descriptions were missing from the Windows help text. Each action now includes the job summary and route in its accessible name. Windows exposed the expected source, algorithm and destination for both actions.
+
+**Keyboard** · [Offline Chromium](../tests/accessibility.py) passed 18 combinations of three themes, two window sizes and three display scales plus a forced-colors run. A simulated cut presented 24 conflicts with Cancel focused. Shift+Tab entered the list, End reached the final item, and Escape canceled exactly once. Three recovery buttons exposed distinct names. The page security policy stayed enabled.
+
+**Upgrade safety** · [Legacy tests](../tests/legacy.rs) supplied two-file plans with an unverified backup, a reviewed conflict missing source identity, or a move missing source identity. Recovery listed all three as unavailable. Direct Resume dispatched zero items and left each journal byte-for-byte unchanged. An independent SHA-256 check matched all nine source and backup files with no unexpected destination. A separate interrupted replacement still restored the verified original after its source changed.
+
+**Repeat** · Run `cargo test --locked --release --bin Hikyaku-Windows window_tests::hidden_webview -- --ignored --exact --nocapture` on Windows with WebView2 and Windows PowerShell. Run `python -B tests/accessibility.py` with Playwright and its Chromium headless shell. The hidden test retains its own profile under `local`. The GitHub connection check returned no public stable release.
+
+**Still open** · On an available test desktop, check the spoken order with Narrator, including long paths, Cancel, Skip, the backup choice, progress and both recovery actions. In a clean test account, launch the previous portable build, set a theme, make a disposable verified copy, close it and preserve its records. Launch the new build alongside the previous extraction. Check the theme, recheck the old copy, compare independent checksums, then test rollback without opening a newer job in the older app. No live cut or desktop paste was attempted in this batch.
+
 ## 21 December 2026 · Minimized reminders and conflict review
 
 **Visible samples** · A manual Windows test minimized the native Hikyaku window and sent a synthetic file-selection event with reminders disabled. No automatic reminder or update check ran. The test used the production window builder and notification renderer without initializing WebView2 or opening the clipboard. Two labeled manual samples used different layout sizes on the same monitor. The 356 × 76 sample faded out in 6.36 seconds. The 534 × 114 sample closed after a test click on × at 1.61 seconds. Both kept a 16 logical pixel inset from the work area, refused a duplicate notice, and left the host minimized. Foreground window and clipboard sequence stayed unchanged.

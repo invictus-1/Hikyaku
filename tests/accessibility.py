@@ -8,7 +8,7 @@ def page_source():
     for key, file in [("CSS", "ui/app.css"), ("SCENE", "assets/scene.svg"), ("SCRIPT", "ui/app.js")]:
         data = Path(file).read_text(encoding="utf8")
         if key == "SCRIPT":
-            data = "window.ipc={postMessage:()=>{}};\n" + data
+            data = "window.messages=[];window.ipc={postMessage:s=>messages.push(JSON.parse(s))};\n" + data
         html = html.replace("@" + key + "@", data)
     return html
 
@@ -80,6 +80,54 @@ def exercise(page, theme):
     assert float(bar.get_attribute("aria-valuenow")) == 100
     key("Enter")
     assert active() == "files"
+    # A cut with many conflicts must allow keyboard review without accepting a move.
+    page.locator("#shell").evaluate("e => e.value='auto'")
+    src = [rf"D:\incoming\飛脚-{i}.txt" for i in range(24)]
+    receive(dict(paste=src, dest=r"D:\out", cut=True, auto=True))
+    assert page.evaluate("messages.at(-1).cmd") == "accept"
+    receive(dict(accepted=True, policy="ask"))
+    assert page.evaluate("messages.filter(m=>m.cmd==='start').at(-1).job.mode") == "move"
+    rows = [dict(source=path, target=path.replace("incoming", "out"), existing=17, incoming=27)
+            for path in src]
+    receive(dict(collisions=rows, moving=True))
+    dialog = page.get_by_role("dialog", name="24 files already exist")
+    assert dialog.is_visible()
+    assert dialog.get_attribute("aria-describedby") == "collisionInfo"
+    assert "recovery copy" in page.locator("#collisionInfo").inner_text()
+    assert page.evaluate("document.activeElement.dataset.choice") == "cancel"
+    fits("#conflicts")
+    key("Shift+Tab")
+    assert active() == "duplicatesList"
+    items = page.get_by_role("list", name="Files with matching names")
+    assert items.get_by_role("listitem").count() == len(rows)
+    key("End")
+    assert items.evaluate("""async e => {
+        for(let frame=0;frame<90;frame++){
+            if(e.scrollTop + e.clientHeight >= e.scrollHeight - 1 && e.scrollTop > 0) return true;
+            await new Promise(requestAnimationFrame);
+        }
+        return false;
+    }"""), "End did not scroll to the final conflict"
+    key("Escape")
+    assert not dialog.is_visible()
+    assert page.evaluate("messages.filter(m=>m.cmd==='resolve')") == [dict(cmd="resolve",choice="cancel")]
+    receive(dict(done=True, error="Stopped"))
+    receive(dict(stats=stats))
+    assert page.locator("#announcement").text_content() == "Transfer stopped"
+    assert active() == "again"
+    key("Enter")
+    receive(dict(jobs=[dict(id=f"1-{i}.job", job=dict(sources=[src[i]], destination=r"D:\out",
+                           mode="copy", algorithm="BLAKE3", conflict="skip", workers=1),
+                           files=1, completed=0, recheck=i==2) for i in range(3)]))
+    buttons = page.locator("#joblist button")
+    for i in range(3):
+        button = buttons.nth(i)
+        assert button.inner_text() == ("Recheck" if i == 2 else "Resume")
+        label = button.evaluate("""e=>e.getAttribute('aria-labelledby').split(' ')
+                                .map(id=>document.getElementById(id).textContent).join(' ')""")
+        assert src[i] in label and "BLAKE3" in label and r"D:\out" in label
+        assert page.get_by_role("button", name=label, exact=True).count() == 1
+    key("Escape")
 
 
 if __name__ == "__main__":

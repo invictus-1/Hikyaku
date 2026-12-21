@@ -176,6 +176,39 @@ impl Journal {
         {
             return Err(issue("Incomplete or invalid file records"));
         }
+        // Older Swap events save a path but no proof of the bytes at that path.
+        // Refuse the entire unfinished batch during both listing and replay,
+        // before any unrelated worker or journal finalization can run.
+        if !closed {
+            for (i, item) in snapshot.items.iter().enumerate() {
+                let state = states.get(&i);
+                if state.is_some_and(|s| s.done) {
+                    continue;
+                }
+                if let Some(s) = state
+                    && let Some(path) = &s.previous
+                    && s.previous_proof.is_none()
+                {
+                    return Err(issue(format!(
+                        "No saved checksum for the previous version. Keep all files and inspect {} before starting a new transfer.",
+                        path.display()
+                    )));
+                }
+                // Completed publications are rechecked from their proofs. A
+                // verified backup can still be restored without copying a source.
+                if state.is_some_and(|s| s.published.is_some() || s.previous_proof.is_some()) {
+                    continue;
+                }
+                if item.source_version.is_none()
+                    && (matches!(snapshot.job.mode, Mode::Move) || item.approved.is_some())
+                {
+                    return Err(issue(format!(
+                        "No saved source identity. Review {} and start a new transfer to an empty folder.",
+                        item.src.display()
+                    )));
+                }
+            }
+        }
         drop(reader);
         Ok((
             Self {
@@ -569,7 +602,18 @@ fn recover_between_replacement_renames() {
     let journal = Journal::start(&jobs, &job, &items, &dest).unwrap();
     let backup = unique(&target, "previous");
     journal
-        .record(Event::Swap(0, backup.clone()), true)
+        .record(
+            Event::Backup(
+                0,
+                backup.clone(),
+                8,
+                Proof {
+                    hash: blake3::hash(b"original").to_hex().to_string(),
+                    streams: vec![],
+                },
+            ),
+            true,
+        )
         .unwrap();
     rename(&open(&target, true).unwrap(), &backup).unwrap();
     drop(journal);

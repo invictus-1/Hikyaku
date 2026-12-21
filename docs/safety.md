@@ -15,7 +15,7 @@
 
 ## After an interruption
 
-An older unfinished move or reviewed collision may lack the new source identity record. If Resume cannot confirm identity, leave the saved files in place. Compare both versions independently and start a fresh transfer to an empty folder. Completed entries with saved digests can still be rechecked.
+An older unfinished move or reviewed collision may lack the new source identity record. An older backup may also have a saved path without a checksum. Recovery marks these unsafe retries **Unavailable** before starting any item in the batch. Leave all files in place, compare both versions independently and start a fresh transfer to an empty folder. Completed jobs with saved digests can still be rechecked. An interrupted publication with recorded checksums can still be inspected and a verified backup can still be restored.
 
 1. Leave the source folder, destination and any siblings ending in `-partial`, `-previous` or `-moved` unchanged. If a drive disconnected, reconnect the original volume before retrying.
 2. Open **Recovery** and confirm the recorded route. Choose **Recheck** for a completed job or **Resume** for an interrupted one. If the previous version is present under its backup name and the destination is empty, Resume verifies recorded checksums before restoring it.
@@ -37,7 +37,7 @@ Open **Recovery** from the transfer screen and review the saved route and policy
 
 Completed files are never recopied by Resume. For unfinished files, Hikyaku checks source length and modification time, checks the identity and link count of a saved partial, then compares the full saved prefix before appending. The final staged copy gets a full read-back. A copy originally started with verification off uses BLAKE3 on resume.
 
-Files below 1 MiB and partials containing named streams restart in new staging files. If the recorded previous version exists and the destination is absent, recovery first tries to restore the previous version. Ambiguous replacement states require review. Files that were published just before a crash can already be present even if the final journal update never reached disk. Keep both may produce duplicates. A damaged or truncated journal is unavailable for replay. Preserve the original files, partials and backups for manual inspection.
+Files below 1 MiB and partials containing named streams restart in new staging files. If the recorded previous version exists and the destination is absent, recovery can restore it only after matching the saved length, checksum and named streams. A filename alone is insufficient. Ambiguous replacement states require review. Files that were published just before a crash can already be present even if the final journal update never reached disk. Keep both may produce duplicates. A damaged or truncated journal is unavailable for replay. Preserve the original files, partials and backups for manual inspection.
 
 ## A move interrupted after publication
 
