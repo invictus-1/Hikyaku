@@ -173,7 +173,7 @@ On 20 December 2026 the updated Hikyaku engine ran five trials per workload with
 | 240 mixed files | 0.977 | 0.724–1.322 |
 | One 1 GiB file | 0.802 | 0.783–1.535 |
 
-The [15 timing records](automatic.jsonl) cover 7,205 outputs and 6.13 GiB. All passed SHA-256 comparison after copying and again after the run. A further read-only pass checked the source and each output tree against bytes regenerated from the fixture seed. This covers paths, sizes and primary streams. The checks ran during the same Windows session. Verification after a restart remains open.
+The [15 timing records](automatic.jsonl) cover 7,205 outputs and 6.13 GiB. All passed SHA-256 comparison after copying and again after the run. A further read-only pass checked the source and each output tree against bytes regenerated from the fixture seed. This covers paths, sizes and primary streams. The [post-restart audit](notes.md#21-december-2026--post-restart-audit) also passed.
 
 ## Small device trial
 
@@ -208,7 +208,7 @@ On 20 December 2026, the same trial ran from NVMe to a 16 GB USB flash drive. Th
 | Resume to next write counter change | 139.5 | 57.4–230.4 |
 | Stop to worker return | 67.0 | 62.7–74.0 |
 
-All 384 copies matched regenerated SHA-256 data. Recheck verified all 384 distinct destinations against their BLAKE3 records. The three stopped trials left 4 MiB each, all matching their source prefixes with no final name. The 162.375 MiB retained payload includes those partials. All checks ran in the same Windows session. Physical disconnect and post-restart persistence remain open.
+All 384 copies matched regenerated SHA-256 data. Recheck verified all 384 distinct destinations against their BLAKE3 records. The three stopped trials left 4 MiB each, all matching their source prefixes with no final name. The 162.375 MiB retained payload includes those partials. All checks passed again after a normal restart and USB reconnection. Disconnecting the drive during a transfer remains untested.
 
 The final read-only audit used helper SHA-256 `2cd3861bea12d795826fb73cc366c8ee466c1e5382e2a3a014d2bf95670f75aa`. That build added the journal audit and explicitly compared the original path spelling with the verbatim path. The timed writes preceded this last refinement.
 
@@ -221,6 +221,8 @@ Build with `cargo build --release --locked --example device` and run `python -B 
 Run `target\release\examples\device.exe <absolute-trial-folder> --check` to check path resolution only. Use `--recheck` after all 15 trials to verify completed records, distinct paths and pending jobs. Use the matching local fixture directory and adjust the executable location if using a custom Cargo target directory.
 
 ## Checking retained NVMe results after a restart
+
+The [21 December audit](notes.md#21-december-2026--post-restart-audit) verified 60,993 outputs across all five suites. Separate device checks verified another 1,068 copies and six stopped partials.
 
 Use `python -B tools/restart_audit.py` on the original test PC after a normal Windows restart. The read-only check matches local timing logs with the five published review, automatic, worker, paired-build and phase datasets. It requires every log to predate the estimated boot time by at least one minute. It then verifies each expected source and copy against regenerated SHA-256 data. Missing or duplicate datasets stop the check. Use `--same-session` for an ordinary reread. Neither mode proves that the drive lost power. Clock changes can affect the boot estimate.
 

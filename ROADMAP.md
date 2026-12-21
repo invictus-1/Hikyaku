@@ -1,10 +1,12 @@
 # Hikyaku roadmap
 
-**Updated 20 December 2026 · 0.2 preview · Distribution on hold**
+**Updated 21 December 2026 · 0.2 preview · Distribution on hold**
 
 **22 of 29 items complete (76%)** · Safety 8/9 · Explorer and updates 6/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
 
-**Next goal · 80%** requires 24 completed items (83% rounded). Two more milestones are needed. Prioritize visible reminder and focus checks when the desktop accepts notifications, then finish the live Explorer scenarios on disposable files. Keep the independent post-restart audit as a separate release check.
+**Next goal · 80%** requires 24 completed items (83% rounded). Prioritize visible reminder and focus checks when the desktop accepts notifications, then finish the live Explorer scenarios on disposable files.
+
+**Post-restart audit** · [The 21 December checks passed](docs/notes.md#21-december-2026--post-restart-audit) for 62,061 benchmark and device outputs, six stopped partials, the Explorer fixture and seven sets of recovery tests. This is a separate release check. The earlier missing-file incident remains open.
 
 [Engineering notes](docs/notes.md) · [Safety and recovery](docs/safety.md) · [Benchmark evidence](docs/benchmark.md)
 

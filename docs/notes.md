@@ -2,6 +2,26 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Post-restart audit
+
+The read-only audit ran after a normal Windows restart. All five published NVMe timing logs matched the local datasets and predated the estimated boot time. The audit regenerated the expected data independently and compared paths, file lengths and primary-stream SHA-256 digests. All sources and 60,993 outputs passed across 155 runs.
+
+| Retained NVMe dataset | Runs | Outputs checked |
+| --- | ---: | ---: |
+| Conflict review | 75 | 36,025 |
+| Automatic copies | 15 | 7,205 |
+| Worker sweep | 36 | 8,640 |
+| Paired builds | 20 | 4,800 |
+| Phase measurements | 9 | 4,323 |
+
+**Device trials** · The separate NVMe and reconnected USB trials matched 384 and 684 completed copies respectively. This brings the combined total to 62,061. The USB figure includes 300 files from the five-mode comparison. All six stopped partials matched their source prefixes with no final names. Hikyaku also rechecked 384 distinct destinations per device against their saved BLAKE3 records. Those 768 are already included in the total.
+
+**Explorer and recovery** · The two-tab Explorer fixture matched all 16 expected files including the extra numbered copy. A separate SHA-256 check covered seven complete serial test batches with nine replacement, eight interrupted-publication and two recheck cases each. The 133 scenarios matched 357 primary files and 14 expected named streams. This includes intentionally altered data and absent paths from negative tests. The recovery check compared the expected end states without resuming any jobs.
+
+**Local preview** · The archive from `e687ecd` matched its pre-restart SHA-256. The internal checksums, revision, ZIP CRC and both extracted test copies also passed.
+
+**Limits** · This covered retained test data after one normal restart and a USB reconnection. Power loss and removal during an active transfer remain untested. The earlier quarantine and missing destination were outside these datasets. That incident remains unresolved.
+
 ## 20 December 2026 · USB comparison and reminder checks
 
 **Device comparison** · [Five rounds on a flash drive](benchmark.md#usb-comparison) produced 300 copies across Hikyaku, the Windows Shell and TeraCopy. The independent reread matched 684 completed files and three partial prefixes including the earlier worker trial. Total retained payload was 279.86 MiB. Hikyaku led the verified median and Windows Shell led copy-only. All 18 views of the two offline charts matched their logs.
