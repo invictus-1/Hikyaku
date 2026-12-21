@@ -1,6 +1,6 @@
 # Final validation pass
 
-**Planned. No results recorded for the pending changes.** Run after the desktop and storage are free. No script on this page schedules itself or changes startup settings. Begin each session by recording the Git revision, Windows build, drive type, cache condition and tool versions. Keep detailed paths, journals and antivirus events private. Put only reviewed, anonymized results in [engineering notes](notes.md).
+**In progress.** See the [recorded checks and open issues](notes.md#21-december-2026--final-validation) and [two-drive timings](benchmark.md#two-nvme-drives). No script on this page schedules itself or changes startup settings. Begin each session by recording the Git revision, Windows build, drive type, cache condition and tool versions. Keep detailed paths, journals and antivirus events private. Put only reviewed, anonymized results in [engineering notes](notes.md).
 
 ## 1. Establish the safety baseline
 
@@ -38,6 +38,8 @@ Use the existing jsdom and Playwright environments. Record each exit code and st
 2. From a clean commit use `python -B tools/preview.py --previous <verified-previous-exe>` and `python -B tools/sources.py`. Compare both ZIPs with their independent SHA-256 sidecars, inspect the archive inventories and reproduce the build using the matching [source material](distribution.md#local-release-materials). Keep all archives private.
 3. In a fresh Windows test account launch the older portable preview, leave Explorer off, choose Dusk, disable reminders and perform one verified disposable copy. Record the checksum and job identity. Close the app and preserve the older profile and jobs. Launch the new executable from another folder. Check the theme, both update switches and the old job through Recheck. Follow the [rollback procedure](preview.md#trial-and-rollback) without replaying new jobs in an older build.
 4. On an available desktop, use Narrator, keyboard and all three themes. Check both window sizes, forced colors and 100%, 150% and 200% scaling where available. Verify that long paths can be read, Cancel is focused first, Shift+Tab and End reach the last conflict, and Escape cancels exactly once. Confirm Inspect and Resume announce distinct actions and routes. Record actual spoken results separately from UI Automation.
+
+For an isolated spoken conflict check, start Narrator on a reserved desktop and minimize Narrator Home. Run `cargo test --locked --offline --release --bin Hikyaku-Windows window_tests::narrator_sample -- --ignored --exact --nocapture`. Only this test opens the visible sample. The simulated conflict cycles focus without triggering actions. Listen for each choice and record missing or unclear words separately. The log measures page focus only. End Narrator after the test.
 
 ## 4. Live Explorer trial
 

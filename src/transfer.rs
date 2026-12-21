@@ -1035,13 +1035,7 @@ fn check_publication(path: &Path, writer: &File, size: u64) -> io::Result<()> {
     }
     Ok(())
 }
-fn confirm_name(
-    c: &Control,
-    role: &str,
-    path: &Path,
-    handle: &File,
-    size: u64,
-) -> io::Result<()> {
+fn confirm_name(c: &Control, role: &str, path: &Path, handle: &File, size: u64) -> io::Result<()> {
     check_publication(path, handle, size).map_err(|err| {
         c.stop_for_safety(format!(
             "Cannot confirm {role} at {}. Keep all versions and inspect the file report. {err}",
@@ -1350,7 +1344,8 @@ fn process(
             Err(err) => {
                 if let Some((old, save, len)) = &backup {
                     if publish(old).is_err() {
-                        e.detail.push_str(&format!(" Previous version at {}", save.display()))
+                        e.detail
+                            .push_str(&format!(" Previous version at {}", save.display()))
                     } else {
                         confirm_name(c, "restored version", &e.target, old, *len)?;
                     }

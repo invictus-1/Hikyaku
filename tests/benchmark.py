@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+import json
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,18 @@ import storage_matrix
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_cross_report_matches_checked_in_results(self):
+        source = ROOT / "docs" / "cross-volume.jsonl"
+        chart = ROOT / "docs" / "cross-volume.html"
+        expected = chart.read_text(encoding="utf8")
+        self.assertEqual(report.chart_html(source, cross=True), expected)
+        for field, wrong in (("cache", "post-restart"), ("source_media", "network"), ("helper", "0"*64)):
+            rows = source.read_text(encoding="utf8").splitlines()
+            rows[0] = json.dumps({**json.loads(rows[0]), field: wrong})
+            altered = "\n".join(rows)
+            with patch.object(Path, "read_text", return_value=altered), self.assertRaises(ValueError):
+                report.chart_html(source, cross=True)
+
     def test_storage_matrix_cache_and_budget(self):
         warm = storage_matrix.schedule("warm", None)
         self.assertEqual(len(set(warm)), 25)

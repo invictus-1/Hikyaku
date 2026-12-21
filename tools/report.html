@@ -65,7 +65,7 @@ function draw(){
   const keys=mode==="verify"?["BLAKE3","tera-verify"]:["Off","shell","tera"];
   el("method").textContent=audit?"Each trial adds an independent SHA-256 output audit to the copy-only operation time. The source manifest was prepared before timing.":mode==="verify"?"Both applications used BLAKE3 read-back. Windows Shell has no equivalent built-in phase in this comparison.":"These runs omit built-in destination verification. A separate SHA-256 audit followed every transfer.";
   el("scope").textContent=["Operation times use engine timers for Hikyaku and Shell and the logged copy-through-finish interval for TeraCopy. TeraCopy may exclude some preparation.","The wall clock covers the benchmark helper for Hikyaku and Shell and the entire TeraCopy process. This includes startup and shutdown costs.","CPU seconds combine kernel and user time across threads in the measured process. Other services and the external audit are excluded.","Peak working set measures resident memory of the measured process, including libraries. It excludes the full Hikyaku and Explorer interfaces."][index];
-  el("charts").innerHTML=Object.entries(names).map(([key,[title,sub]])=>{
+  el("charts").innerHTML=Object.entries(names).filter(([key])=>data[key]).map(([key,[title,sub]])=>{
     const stats=keys.map(engine=>{
       const trials=data[key][engine].map(row=>audit?row[0]+row[4]:index===3?row[3]/1048576:row[index]);
       const values=trials.slice().sort((a,b)=>a-b);

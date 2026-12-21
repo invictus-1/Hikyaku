@@ -127,7 +127,10 @@ fn interrupted_publication_rechecks_then_recovers() {
     inspect_interrupted(&f.jobs, &f.id(), &inspection).unwrap();
     assert_eq!(inspection.complete.load(Relaxed), 1);
     assert_eq!(inspection.failed.load(Relaxed), 0);
-    assert_eq!(inspection.log.lock().unwrap()[0].source.file_name(), f.backup().file_name());
+    assert_eq!(
+        inspection.log.lock().unwrap()[0].source.file_name(),
+        f.backup().file_name()
+    );
     assert_eq!(fs::read(path).unwrap(), before);
     assert!(!f.target.try_exists().unwrap());
     assert_eq!(fs::read(f.backup()).unwrap(), b"previous");

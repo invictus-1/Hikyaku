@@ -1,5 +1,25 @@
 # Windows copy benchmark · Hikyaku 0.2 preview
 
+## Two NVMe drives
+
+[Interactive chart](cross-volume.html) · [All 50 trials](cross-volume.jsonl) · [Reproduction steps](#cross-volume-validation-plan)
+
+On 21 December 2026 the Windows storage API reported two distinct NVMe disk numbers. Each mode ran five times per workload, once in each rotation position, with a warm source and a fresh empty destination. Every run passed independent filename, length and SHA-256 checks. A separate read-only audit in the same session matched the regenerated inputs and all 36,000 output files again. The 5.67 GiB of copies remain available for a future restart audit.
+
+| Mode | Small median (range), s | Mixed median (range), s | Small launch to exit, s | Mixed launch to exit, s |
+| --- | ---: | ---: | ---: | ---: |
+| Hikyaku copy | **1.133** (0.992–1.258) | **0.184** (0.171–0.199) | 1.162 | 0.210 |
+| Windows Shell copy | 7.193 (5.971–8.039) | 1.941 (1.684–2.456) | 7.223 | 1.976 |
+| TeraCopy copy | 2.510 (2.236–2.640) | 0.719 (0.650–2.067) | 4.104 | 2.530 |
+| Hikyaku BLAKE3 | 4.392 (3.887–5.839) | 1.493 (1.429–1.607) | 4.418 | 1.527 |
+| TeraCopy BLAKE3 | **3.331** (2.663–5.326) | **1.327** (1.114–4.068) | 5.486 | 3.104 |
+
+Hikyaku led both copy-only workloads. TeraCopy led both verified operations. Hikyaku's median verified operation took about 32% longer on 1,200 small files and 13% longer on 240 mixed files. Keep read-back and flushing enabled when tuning this gap. Copy-only completion may include buffered writes.
+
+The last two columns are median process lifetimes. Hikyaku and Shell ran through a benchmark helper. TeraCopy launched the full application with a portable profile. This difference limits comparisons of startup time. Shell used IFileOperation with dialogs suppressed and has no equivalent BLAKE3 phase here. See the chart for each trial, CPU time, peak working set and the additional SHA-256 pass.
+
+Windows 11 build 26300, Explorer 10.0.26100.10248, TeraCopy 4.0.0.11 with two threads, Rust 1.99.1, Hikyaku release engine based on `6f19864` with formatting changes. Automatic scheduling chose 32 copy workers or four verified workers. The helper SHA-256 was `f5b050ff82e2dcce55c02f98be0f4f7378bc3acfe9846b88cf6a439b25b4b3ba`. Recreate the chart with `python -B tools/report.py docs/cross-volume.jsonl NEW.html --cross` using an unused output name.
+
 ## Current comparison with conflict review
 
 [Interactive chart](compare.html) · [All 75 trials](review.jsonl) · [Method and limits](#method-and-limits)
@@ -241,7 +261,7 @@ To check a retained dataset without starting a transfer program, run `python too
 
 ## Cross-volume validation plan
 
-**Pending.** The separate [matrix tool](../tools/storage_matrix.py) reuses the same deterministic small, mixed and large inputs as the main comparison. It requires an existing dedicated target directory on another volume. It creates a new tagged child and a matching local source. No earlier trial is reused. Every output remains in place. Use a trusted target, a specific destination and a fresh write allowance before any run.
+The [matrix tool](../tools/storage_matrix.py) reuses the same deterministic small, mixed and large inputs as the main comparison. It requires an existing dedicated target directory on another volume. It creates a new tagged child and a matching local source. No earlier trial is reused. Every output remains in place. Use a trusted target, a specific destination and a fresh write allowance before any run.
 
 | Workload | Files per run | Bytes per run | Payload allowance for 25 warm runs |
 | --- | ---: | ---: | ---: |

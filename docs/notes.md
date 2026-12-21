@@ -2,9 +2,17 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
-## 21 December 2026 · Pending final validation
+## 21 December 2026 · Final validation
 
-**Local development only** · The last tested revision is fe8987e. Builds, automated checks, Explorer trials, hardware benchmarks and packaging for the following changes are deferred together. The [ordered validation pass](final-validation.md) covers all six open milestones. No new benchmark result or safety clearance is implied.
+**Scope** · The first validation pass used the 6f19864 changes, formatting fixes and updated test harnesses. The [remaining checks](final-validation.md) include a clean account, live Explorer routing, more hardware and release delivery. The missing-file investigation still blocks release.
+
+**Automated results** · The selected release run passed 64 Rust tests across the library, desktop binary, legacy, manifest, recheck and recovery suites. It covered an interrupted process, damaged partial, same-length file substitution, safety stop and read-only inspection. Formatting, Clippy with warnings denied, the window suite, six benchmark tests, 19 keyboard and display configurations and nine chart combinations per report passed. The online check found no stable release. The 20-file Explorer trial matched regenerated SHA-256 data at the ready stage twice. No live paste was performed.
+
+**Open NTFS check** · Windows returned error 5 when creating a second name for a synthetic partial. The test stopped before invoking Resume. The identity unit test rejected multiple links and a zero file ID. Repeat the real hard-link substitution test on a suitable isolated NTFS system.
+
+**Accessibility** · At 150% scaling the hidden WebView2 test identified 15 controls across settings, the conflict dialog, progress and recovery, including Inspect, Resume and Recheck with their expected routes. Hidden notification geometry passed at 96 and 144 DPI. The first spoken trial was inconclusive. With Narrator Home minimized, the isolated dialog logged focus on Cancel, Skip existing, Replace & back up and Keep both at 0.2, 3.9, 7.7 and 11.6 seconds. A listener confirmed all four clearly. No audio was recorded. This covers one conflict dialog. Recovery speech, long paths and full upgrade and rollback still need testing.
+
+**Performance** · [Two NVMe drives](benchmark.md#two-nvme-drives) produced 50 warm trials and two successful independent checks of all 36,000 destinations. TeraCopy led verified operation times on both workloads. A post-restart audit of these new transfers is still due.
 
 **Recovery and file safety** · Added a read-only Inspect action for eligible interrupted records. It checks recorded paths even if the original file still exists and Resume would be unsafe. Added checks on backup, restored, replacement and retained paths while the file handles remain open. A failed identity or size comparison requests a safety stop and retains the reason. Ordinary copies to new paths do not take the additional publication checks.
 

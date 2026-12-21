@@ -10,7 +10,7 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 
 See the [local preview and rollback guide](docs/preview.md) for package verification and the [release checks](docs/notes.md#20-december-2026--portable-preview) for test coverage. There is no public preview ZIP.
 
-**Development changes awaiting validation** · Recovery now offers **Inspect** on interrupted jobs with recorded checksums. Inspect checks saved paths and leaves the job open. Resume can write files. Review the [inspection limits](docs/safety.md#inspecting-an-interruption) and [final validation plan](docs/final-validation.md) before testing.
+**Interrupted transfers** · Recovery offers **Inspect** on interrupted jobs with recorded checksums. Inspect checks saved paths and leaves the job open. Resume can write files. Review the [inspection limits](docs/safety.md#inspecting-an-interruption) and [remaining validation](docs/final-validation.md) before testing.
 
 ## Using Hikyaku
 
@@ -83,6 +83,8 @@ Rust workers process files in parallel, largest first. Automatic mode checks the
 More workers can slow a single disk down. Try 1–2 for a mechanical disk or a busy share, then measure on your own hardware. The live graph tracks bytes processed, including read-back. The final speed is payload bytes divided by elapsed time.
 
 In the [75-run Windows Shell and TeraCopy comparison](docs/benchmark.md), Hikyaku had the lowest copy-only median for each workload on one Windows 11 NVMe system. With BLAKE3 read-back, Hikyaku led on small files and the 1 GiB file. TeraCopy led on mixed files. Open the [offline comparison chart](docs/compare.html) in a browser to inspect all five trials per mode, CPU time and peak memory. The smaller [throughput smoke test](tests/files.rs) creates a 256 MiB test file and compares it byte for byte.
+
+In [50 trials between two NVMe drives](docs/benchmark.md#two-nvme-drives), Hikyaku led copy-only operations for small and mixed files. TeraCopy led both verified workloads. All 36,000 outputs matched independent SHA-256 checks twice. The [interactive chart](docs/cross-volume.html) separates engine timing from process lifetime.
 
 On a slow USB flash drive, Hikyaku's median verified operation took 1.503 seconds versus 1.906 for TeraCopy. Windows Shell led copy-only operations at 1.123 seconds. These short tests used a 4.70 MiB sample. See the [USB measurements and limits](docs/benchmark.md#usb-comparison) and [offline chart](docs/usb.html).
 

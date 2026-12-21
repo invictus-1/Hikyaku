@@ -1,6 +1,6 @@
 # Distribution review
 
-**Local preparation only.** No installer, signing, tagging, public binary upload or update installation is part of these tools. The current work awaits the [final validation pass](final-validation.md).
+**Local preparation only.** No installer, signing, tagging, public binary upload or update installation is part of these tools. The [final validation pass](final-validation.md) is in progress.
 
 ## Project and dependency notices
 

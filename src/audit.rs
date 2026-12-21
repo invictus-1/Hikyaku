@@ -56,7 +56,8 @@ fn planned_checks<'a>(
         let Some(state) = journal.states.get(&i) else {
             continue;
         };
-        if !inspecting && !state.done
+        if !inspecting
+            && !state.done
             && let Some((dst, retained)) = &state.published
         {
             if state.proof.is_none() || retained.is_none() {
@@ -191,7 +192,14 @@ fn read_saved(dir: &Path, id: &str, c: &Control, closed: bool) -> io::Result<Dur
     let mut buf = vec![0; 1 << 20];
     for (path, len, proof, label) in checks {
         c.checkpoint()?;
-        c.phase(path, if closed { "Rechecking" } else { "Inspecting saved checksums" });
+        c.phase(
+            path,
+            if closed {
+                "Rechecking"
+            } else {
+                "Inspecting saved checksums"
+            },
+        );
         let result = inspect(path, len, proof, alg, &mut buf, c, Some(&c.bytes));
         c.checkpoint()?;
         let (status, hash, detail) = match result {

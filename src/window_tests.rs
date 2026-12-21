@@ -76,14 +76,24 @@ fn check_controls(hwnd: HWND, labels: &[&str]) {
 #[test]
 #[ignore = "requires WebView2 and Windows UI Automation, uses a fresh local test profile"]
 fn hidden_webview() {
+    exercise_window(false);
+}
+
+#[test]
+#[ignore = "visible isolated conflict sample for manual screen reader testing"]
+fn narrator_sample() {
+    exercise_window(true);
+}
+
+fn exercise_window(visible: bool) {
     let events = EventLoopBuilder::<Msg>::with_user_event()
         .with_any_thread(true)
         .build();
     let window = window_builder()
         .with_visible(false)
-        .with_focused(false)
-        .with_focusable(false)
-        .with_skip_taskbar(true)
+        .with_focused(visible)
+        .with_focusable(visible)
+        .with_skip_taskbar(!visible)
         .build(&events)
         .unwrap();
     let hwnd = window.hwnd() as HWND;
@@ -99,7 +109,7 @@ fn hidden_webview() {
     let (tx, rx) = mpsc::channel();
     let web = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(window_html())
-        .with_focused(false)
+        .with_focused(visible)
         .with_additional_browser_args("--force-renderer-accessibility")
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
@@ -130,6 +140,70 @@ fn hidden_webview() {
         assert!(v["error"].is_null(), "{v}");
         println!("{v}");
     };
+    if visible {
+        window.set_title("Hikyaku - Narrator sample");
+        window.set_visible(true);
+        window.set_focus();
+        web.focus().unwrap();
+        run(r#"
+            receive({add:["C:\\sample\\Narrator sample.txt"]});
+            receive({dest:"D:\\sample"});
+            by("go").click();
+            receive({collisions:[{source:"C:\\sample\\Narrator sample.txt",target:"D:\\sample\\Narrator sample.txt",incoming:4,existing:7}]});
+            check(document.activeElement.dataset.choice==="cancel","Cancel focus");
+            const options = [...document.querySelectorAll("[data-choice]")];
+            let index = 0;
+            let previous = "";
+            setInterval(()=>{
+                if (!by("conflicts").open) return;
+                const choice = document.hasFocus() ? document.activeElement.dataset.choice : "inactive";
+                if (choice !== previous) {
+                    previous = choice;
+                    send("sampleFocus", {choice});
+                }
+            }, 150);
+            setInterval(()=>{
+                if (document.hasFocus() && by("conflicts").open) {
+                    options[++index % options.length].focus();
+                }
+            }, 3800);
+        "#);
+        // The IPC receiver has no production handlers. Leave on any choice
+        // or after two minutes even if the desktop becomes unavailable.
+        let mut observed = std::collections::BTreeSet::new();
+        for _ in 0..6 {
+            let start = Instant::now();
+            if wait_for(|| {
+                for v in rx.try_iter() {
+                    match v["cmd"].as_str() {
+                        Some("close" | "resolve" | "cancel") => return Some(true),
+                        Some("sampleFocus") => {
+                            println!(
+                                "Sample focus at {:.1}s: {}",
+                                start.elapsed().as_secs_f32(),
+                                v["choice"]
+                            );
+                            if let Some(choice @ ("cancel" | "skip" | "replace" | "both")) =
+                                v["choice"].as_str()
+                            {
+                                observed.insert(choice.to_owned());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (start.elapsed() >= Duration::from_secs(20)).then_some(observed.len() == 4)
+            }) {
+                break;
+            }
+        }
+        assert_eq!(
+            observed.len(),
+            4,
+            "Missing control focus, observed {observed:?}"
+        );
+        return;
+    }
     run(r#"
         check(by("shell").value==="off","Explorer enabled");
         check(by("algorithm").value==="BLAKE3","Verification");
@@ -172,12 +246,12 @@ fn hidden_webview() {
     run(r#"
         by("again").click();
         receive({jobs:["first","last"].map((name,i)=>({
-            id:"1-"+i+".job",files:1,completed:0,recheck:i===1,
+            id:"1-"+i+".job",files:1,completed:0,recheck:i===1,inspectable:i===0,
             job:{mode:"copy",sources:["C:\\fixture\\"+name+".txt"],destination:"D:\\fixture",
                 algorithm:"BLAKE3",conflict:"skip",workers:1}
         }))});
         check(by("jobs").open,"Recovery");
     "#);
-    check_controls(hwnd, &["Resume", "Recheck"]);
+    check_controls(hwnd, &["Inspect", "Resume", "Recheck"]);
     assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
 }

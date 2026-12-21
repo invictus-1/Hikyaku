@@ -35,7 +35,7 @@ The development build offers **Inspect** for readable interrupted jobs with save
 
 **Saved checksums match** covers the reported paths only. Bytes without a saved checksum, unverified entries, and incomplete staging files are outside that result. Review the report before deciding whether to resume. If the journal is unavailable, preserve it and use an independent manifest.
 
-The development build also checks the identities and sizes of names after a replacement, backup restoration or verified move while the relevant handles remain open. A failed name check stops further dispatch and preserves the error in the report. Concurrent operations may already have completed. Moves decline multiply linked or unidentified source files. These safeguards are pending validation and cannot prevent later quarantine or deletion by another program.
+The development build also checks the identities and sizes of names after a replacement, backup restoration or verified move while the relevant handles remain open. A failed name check stops further dispatch and preserves the error in the report. Concurrent operations may already have completed. Moves decline multiply linked or unidentified source files. [Isolated checks](notes.md#21-december-2026--final-validation) covered changed file identity and safety stops. Live hard-link substitution, moves and replacements remain open. These safeguards cannot prevent later quarantine or deletion by another program.
 
 ## Restarting an interrupted job
 

@@ -297,7 +297,8 @@ fn list(dir: &Path, recent: usize) -> io::Result<Vec<Pending>> {
         }
         rows.push(Pending::Ready {
             recheck: closed,
-            inspectable: !closed && (count > 0 || journal.states.values().any(|s| s.previous_proof.is_some())),
+            inspectable: !closed
+                && (count > 0 || journal.states.values().any(|s| s.previous_proof.is_some())),
             id,
             job: snapshot.job,
             files: if closed { count } else { snapshot.items.len() },
@@ -499,11 +500,20 @@ mod published_tests {
     #[test]
     fn inspection_reports_both_paths_without_resuming_an_ambiguous_move() {
         let f = fixture(false, b"good", None);
-        File::create_new(&f.src).unwrap().write_all(b"good").unwrap();
+        File::create_new(&f.src)
+            .unwrap()
+            .write_all(b"good")
+            .unwrap();
         let path = f.jobs.join(&f.id);
         let before = fs::read(&path).unwrap();
-        assert!(matches!(&history(&f.jobs).unwrap()[..],
-            [Pending::Ready {inspectable: true, recheck: false, ..}]));
+        assert!(matches!(
+            &history(&f.jobs).unwrap()[..],
+            [Pending::Ready {
+                inspectable: true,
+                recheck: false,
+                ..
+            }]
+        ));
         let c = Control::default();
         inspect_interrupted(&f.jobs, &f.id, &c).unwrap();
         assert_eq!(c.complete.load(Relaxed), 1);

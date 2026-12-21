@@ -55,9 +55,15 @@ fn matrix_destination(src: &Path, dest: &Path, local: &Path) {
     assert!(matches!(case, "large" | "small" | "mixed"));
     assert!(run.starts_with("run-") && run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let local_trial = local.join(label);
-    assert_eq!(resolve_existing(src).unwrap(), local_trial.join("source").join(case));
+    assert_eq!(
+        resolve_existing(src).unwrap(),
+        local_trial.join("source").join(case)
+    );
     let parent = resolve_existing(trial.parent().unwrap()).unwrap();
-    assert_eq!(resolve_existing(dest).unwrap(), parent.join(label).join(run));
+    assert_eq!(
+        resolve_existing(dest).unwrap(),
+        parent.join(label).join(run)
+    );
     let ticket = std::fs::read(local_trial.join("ticket")).unwrap();
     assert_eq!(ticket.len(), 32);
     assert_eq!(std::fs::read(trial.join("ticket")).unwrap(), ticket);

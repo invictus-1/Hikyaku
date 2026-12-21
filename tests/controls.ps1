@@ -15,9 +15,9 @@ do {
             $range = $node.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).Current
             if ($range.Minimum -eq 0 -and $range.Maximum -eq 100 -and $range.Value -eq 0) { $item.Name }
         } elseif ($item.ControlType -eq [Windows.Automation.ControlType]::Button) {
-            if ($item.Name -match '^(Resume|Recheck) ') {
+            if ($item.Name -match '^(Inspect|Resume|Recheck) ') {
                 $verb = $Matches[1]
-                $file = if ($verb -eq 'Resume') { 'first.txt' } else { 'last.txt' }
+                $file = if ($verb -eq 'Recheck') { 'last.txt' } else { 'first.txt' }
                 if ($item.Name.Contains($file) -and $item.Name.Contains('BLAKE3') -and $item.Name.Contains('D:\fixture')) {
                     $verb
                 }
