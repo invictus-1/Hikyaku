@@ -14,6 +14,12 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 APP = "Hikyaku-Windows.exe"
+SDK = "1.0.3800.47"
+LOADER = "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8"
+SDK_NOTICES = {
+    "WebView2-SDK-LICENSE": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+    "WebView2-SDK-NOTICE": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90",
+}
 WEBVIEW = {
     "webview2-com": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
     "webview2-com-sys": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
@@ -72,7 +78,20 @@ def notices(packages):
                       revision="6ee79df6683b2e9b710cb4fb397389a597e75a9d"))
     texts.extend(["=== HashLib4CPP (MIT) ===",
                   Path("vendor/HashLib4CPP/LICENSE").read_text(encoding="utf8")])
-    print(len(index)-1, "Cargo dependencies plus HashLib4CPP")
+    binding, = [p for p in packages if p["name"] == "webview2-com-sys"]
+    loader = Path(binding["manifest_path"]).parent / "x64/WebView2LoaderStatic.lib"
+    if sha(loader.read_bytes()) != LOADER:
+        raise ValueError("Review the x64 static loader against the Microsoft SDK before packaging")
+    index.append(dict(name="Microsoft.Web.WebView2", version=SDK,
+                      component="WebView2LoaderStatic.lib", sha256=LOADER,
+                      license="See WebView2-SDK-LICENSE in THIRD-PARTY.txt"))
+    texts.append(f"=== Microsoft.Web.WebView2 {SDK} (x64 static loader) ===")
+    for name, expected in SDK_NOTICES.items():
+        data = (Path("vendor") / name).read_bytes()
+        if sha(data) != expected:
+            raise ValueError(f"Review the Microsoft notice {name}")
+        texts.extend([name, data.decode("utf-8-sig")])
+    print(len(index)-2, "Cargo dependencies plus HashLib4CPP and Microsoft WebView2 loader")
     return {"DEPENDENCIES.json": (json.dumps(index, indent=2) + "\n").encode(),
             "THIRD-PARTY.txt": ("\n\n".join(texts) + "\n").encode()}
 
@@ -142,6 +161,12 @@ def main():
                     "Hikyaku-Windows", "--target", TARGET], check=True)
     exe = Path(meta["target_directory"]) / TARGET / "release" / APP
     entries[APP] = exe.read_bytes()
+    entries["LICENSE.txt"] = Path("LICENSE").read_bytes()
+    entries["SOURCE.txt"] = (
+        f"Hikyaku {version} (GPL-3.0-only)\n"
+        f"https://github.com/invictus-1/Hikyaku/tree/{revision}\n"
+        "See LICENSE.txt and THIRD-PARTY.txt. This unsigned preview is for local use only.\n"
+    ).encode()
     entries["PREVIEW.md"] = Path("docs/preview.md").read_bytes()
     entries["safety.md"] = Path("docs/safety.md").read_bytes()
     entries["REVISION.txt"] = f"{revision}\n".encode()

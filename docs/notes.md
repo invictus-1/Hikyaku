@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Pending final validation
+
+**Local development only** · The last tested revision is fe8987e. Builds, automated checks, Explorer trials, hardware benchmarks and packaging for the following changes are deferred together. The [ordered validation pass](final-validation.md) covers all six open milestones. No new benchmark result or safety clearance is implied.
+
+**Recovery and file safety** · Added a read-only Inspect action for eligible interrupted records. It checks recorded paths even if the original file still exists and Resume would be unsafe. Added checks on backup, restored, replacement and retained paths while the file handles remain open. A failed identity or size comparison requests a safety stop and retains the reason. Ordinary copies to new paths do not take the additional publication checks.
+
+**Explorer and storage** · Prepared unique final fixtures with independent incoming and previous references, plus read-only checks after each manual action. The cross-volume benchmark uses the original deterministic workloads, explicit output budgets and separate warm and post-restart modes. No external drive, live clipboard or Explorer integration is needed for development.
+
+**Distribution** · Selected GPL-3.0-only for Hikyaku's own code. Added original Microsoft WebView2 license and notice files and prepared the static library pin, dependency inventory and source bundle tool. Review the [distribution limits](distribution.md) before any public binary. The prior preview remains unsigned and local.
+
 ## 21 December 2026 · Update preferences across windows
 
 **Issue** · A settings read or parse failure previously enabled both defaults. A second running window could also write its old switch values when finishing a check. Only an absent registry value now receives first-run defaults. Invalid data stays intact. A failed save pauses automatic checks and reminders in that window until the update panel is reopened. Manual checks remain available.

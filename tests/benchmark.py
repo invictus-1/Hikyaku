@@ -12,9 +12,23 @@ import device_compare
 import device_trial
 import report
 import restart_audit
+import storage_matrix
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_storage_matrix_cache_and_budget(self):
+        warm = storage_matrix.schedule("warm", None)
+        self.assertEqual(len(set(warm)), 25)
+        for i in range(5):
+            self.assertEqual({e for _, e in warm[i::5]}, set(compare.APPS))
+        for app in compare.APPS:
+            self.assertEqual(storage_matrix.schedule("post-restart", app), [(1, app)])
+        for wrong in [("post-restart", None), ("warm", "shell"), ("unknown", None)]:
+            with self.assertRaises(ValueError):
+                storage_matrix.schedule(*wrong)
+        with self.assertRaises(ValueError):
+            storage_matrix.space(ROOT, report.WORK["large"][1], len(warm), 300)
+
     def test_restart_needs_all_logs_before_boot_with_margin(self):
         t = 10**18
         old = t - 62_000_000_000

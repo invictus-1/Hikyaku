@@ -238,3 +238,21 @@ python tools/compare.py --rounds 5
 For a separate file-worker sweep use `python tools/compare.py --tune --rounds 1`. The optional `--automatic` mode measures Hikyaku alone with conflict review enabled on empty destinations. The tuning sweep is separate from the tables. Use five rounds with `--automatic` to reproduce the follow-up.
 
 To check a retained dataset without starting a transfer program, run `python tools/compare.py --audit-only local/bench-XXXXXXXXXXXXXXXXXXX --automatic --rounds 5` from the project directory. Substitute the actual run folder. Omit `--automatic` for the five-engine comparison. Use the original round count. The check derives the expected file set and contents independently of the saved timing log.
+
+## Cross-volume validation plan
+
+**Pending.** The separate [matrix tool](../tools/storage_matrix.py) reuses the same deterministic small, mixed and large inputs as the main comparison. It requires an existing dedicated target directory on another volume. It creates a new tagged child and a matching local source. No earlier trial is reused. Every output remains in place. Use a trusted target, a specific destination and a fresh write allowance before any run.
+
+| Workload | Files per run | Bytes per run | Payload allowance for 25 warm runs |
+| --- | ---: | ---: | ---: |
+| small | 1,200 | 9,830,400 | 235 MiB |
+| mixed | 240 | 233,656,320 | 5,571 MiB |
+| large | 1 | 1,073,741,824 | 25,600 MiB |
+
+The budget covers retained transfer payload. Reserve additional space for allocation, metadata, the trial ticket, input, tools and journals. No USB budget remains from the earlier comparison. Preparation and measurement both require a positive budget. The default is zero.
+
+1. Build the release bench example. Choose a workload and run `python -B tools/storage_matrix.py TARGET --prepare small --cache warm --budget-mib N`. Save the printed trial tag. All placeholders stand for reviewed local values.
+2. Use `python -B tools/storage_matrix.py TARGET --run TAG --budget-mib N` for the matching preparation. Warm runs rotate the five modes through each position. The source is read before each timed run. Record the Shell helper separately from visible Explorer.
+3. For first reads after a normal Windows restart, prepare a fresh trial with `--cache post-restart --engine ENGINE` for one of shell, tera, Off, tera-verify or BLAKE3. Wait at least one minute before a normal restart. The helper checks estimated boot time, then reads source metadata without hashing the input before the timed transfer. It regenerates expected digests independently in memory. Give each engine its own prepared input. Do not combine these observations with warm runs or claim guaranteed cold caches on clients, controllers or servers.
+4. Repeat `python -B tools/storage_matrix.py TARGET --audit TAG` after the run and following a normal restart. The audit is read-only. A disconnected volume, changed ticket, unexpected name, missing file or wrong digest requires investigation. Never restart into an occupied output folder.
+5. Keep results private until reviewed. For each media and cache group report trial count, build identities, medians, ranges, process wall time, CPU time, peak working set and hash results. Compare BLAKE3 verification separately from copy-only operations. First-read single samples need additional trials before ranking.

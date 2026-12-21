@@ -44,6 +44,24 @@ fn device_destination(src: &Path, dest: &Path, local: &Path) {
         local.join(label).join(batch).join("sample")
     );
 }
+// A matrix run has a separate, uniquely named pair of roots. Do not
+// broaden the existing removable-drive or local-only entry points.
+fn matrix_destination(src: &Path, dest: &Path, local: &Path) {
+    let trial = dest.parent().unwrap();
+    let label = trial.file_name().unwrap().to_str().unwrap();
+    let case = src.file_name().unwrap().to_str().unwrap();
+    let run = dest.file_name().unwrap().to_str().unwrap();
+    assert!(stamped(label, "Hikyaku-matrix-"));
+    assert!(matches!(case, "large" | "small" | "mixed"));
+    assert!(run.starts_with("run-") && run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let local_trial = local.join(label);
+    assert_eq!(resolve_existing(src).unwrap(), local_trial.join("source").join(case));
+    let parent = resolve_existing(trial.parent().unwrap()).unwrap();
+    assert_eq!(resolve_existing(dest).unwrap(), parent.join(label).join(run));
+    let ticket = std::fs::read(local_trial.join("ticket")).unwrap();
+    assert_eq!(ticket.len(), 32);
+    assert_eq!(std::fs::read(trial.join("ticket")).unwrap(), ticket);
+}
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     if args.get(1).is_some_and(|a| a == "--storage") {
@@ -59,6 +77,8 @@ fn main() {
     assert!(src.canonicalize().unwrap().starts_with(&root));
     if args.get(6).is_some_and(|v| v == "--device") {
         device_destination(src, dest, &root);
+    } else if args.get(6).is_some_and(|v| v == "--matrix") {
+        matrix_destination(src, dest, &root);
     } else {
         assert!(dest.canonicalize().unwrap().starts_with(&root));
     }

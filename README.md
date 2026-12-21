@@ -10,6 +10,8 @@ Hikyaku copies files in parallel and reads each copy back before giving it its f
 
 See the [local preview and rollback guide](docs/preview.md) for package verification and the [release checks](docs/notes.md#20-december-2026--portable-preview) for test coverage. There is no public preview ZIP.
 
+**Development changes awaiting validation** · Recovery now offers **Inspect** on interrupted jobs with recorded checksums. Inspect checks saved paths and leaves the job open. Resume can write files. Review the [inspection limits](docs/safety.md#inspecting-an-interruption) and [final validation plan](docs/final-validation.md) before testing.
+
 ## Using Hikyaku
 
 1. Choose **Copy**, **Move** or **Test**. Drop files into the window, paste a file selection with Ctrl + V, or use the pickers.
@@ -101,3 +103,9 @@ These are limited development checks. Keep live move and replacement testing on 
 The transfer engine and desktop host are Rust. The [Windows bridge](native/windows.cpp) resolves shell folders and renames open files by handle. [HashLib4CPP](vendor/README.md) supplies five legacy compatibility options. See [safety and limitations](docs/safety.md) before using the preview on important data.
 
 *Hikyaku* (飛脚) means courier. The [social preview artwork](docs/social.png) and README banner share the app's folded bird and mountain landscape.
+
+## License
+
+Hikyaku's original code is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). You may redistribute and modify it under that version of the GPL. Hikyaku is provided without warranty, including the implied warranties of merchantability and fitness for a particular purpose.
+
+Third-party components retain their own licenses. See [vendor notices](vendor/README.md) and the [distribution checklist](docs/distribution.md).

@@ -1,4 +1,4 @@
-//! Explicit, read-only inspection of a completed job.
+//! Read-only checks for completed jobs and evidence from interrupted transfers.
 use super::*;
 
 fn inspect(
@@ -48,6 +48,7 @@ fn planned_checks<'a>(
     items: &'a [Item],
     root: &Path,
     c: &Control,
+    inspecting: bool,
 ) -> io::Result<Vec<Check<'a>>> {
     let mut checks: Vec<Check<'a>> = vec![];
     for (i, item) in items.iter().enumerate() {
@@ -55,7 +56,7 @@ fn planned_checks<'a>(
         let Some(state) = journal.states.get(&i) else {
             continue;
         };
-        if !state.done
+        if !inspecting && !state.done
             && let Some((dst, retained)) = &state.published
         {
             if state.proof.is_none() || retained.is_none() {
@@ -79,6 +80,18 @@ fn planned_checks<'a>(
                     )));
                 }
             }
+        }
+        // A crash between the two replacement renames can leave a backup
+        // proof with no published destination. Inspection must never restore it.
+        if inspecting && state.proof.is_none() {
+            if let (Some(previous), Some((len, old))) = (&state.previous, &state.previous_proof) {
+                sibling(previous, &item.dst, "-previous")?;
+                if !previous.starts_with(root) {
+                    return Err(issue("Invalid saved backup path"));
+                }
+                checks.push((previous, *len, old, "Recorded backup path"));
+            }
+            continue;
         }
         let Some(proof) = &state.proof else { continue };
         let (dst, retained) = match &state.published {
@@ -116,7 +129,7 @@ pub(super) fn check_completed(
     root: &Path,
     c: &Control,
 ) -> io::Result<()> {
-    let checks = planned_checks(journal, job, items, root, c)?;
+    let checks = planned_checks(journal, job, items, root, c, false)?;
     if checks.is_empty() {
         return Ok(());
     }
@@ -142,9 +155,19 @@ pub(super) fn check_completed(
 }
 
 pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
+    read_saved(dir, id, c, true)
+}
+
+/// Compare recorded checksums only. Never open the journal for append or
+/// run recovery actions, even when an original still occupies its old path.
+pub fn inspect_interrupted(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
+    read_saved(dir, id, c, false)
+}
+
+fn read_saved(dir: &Path, id: &str, c: &Control, closed: bool) -> io::Result<Duration> {
     let start = Instant::now();
     validate_id(id)?;
-    let (journal, Snapshot { job, items, root }) = Journal::load(&dir.join(id), false, true)?;
+    let (journal, Snapshot { job, items, root }) = Journal::load(&dir.join(id), false, closed)?;
     // Resume enables BLAKE3 for remaining items if verification was initially off.
     let alg = if job.algorithm == "Off" {
         "BLAKE3"
@@ -154,7 +177,7 @@ pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     if !NAMES.contains(&alg) || matches!(job.mode, Mode::Test) || !root.is_absolute() {
         return Err(issue("Invalid verification settings"));
     }
-    let checks = planned_checks(&journal, &job, &items, &root, c)?;
+    let checks = planned_checks(&journal, &job, &items, &root, c, !closed)?;
     if checks.is_empty() {
         return Err(issue("No recorded checksums for this job"));
     }
@@ -168,7 +191,7 @@ pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     let mut buf = vec![0; 1 << 20];
     for (path, len, proof, label) in checks {
         c.checkpoint()?;
-        c.phase(path, "Rechecking");
+        c.phase(path, if closed { "Rechecking" } else { "Inspecting saved checksums" });
         let result = inspect(path, len, proof, alg, &mut buf, c, Some(&c.bytes));
         c.checkpoint()?;
         let (status, hash, detail) = match result {

@@ -428,7 +428,8 @@ function startJob(resume = null,automatic = false, audit = false, fromExplorer =
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
-    send(audit ? "recheck" : "start", { job, resume, fromExplorer, manifest:list || null });
+    const command = audit === "inspect" ? "inspect" : audit ? "recheck" : "start";
+    send(command, { job, resume, fromExplorer, manifest:list || null });
     poll();
     timer = setInterval(poll, 180);
   };
@@ -453,7 +454,7 @@ function recovery(rows) {
   const list = by("joblist");
   list.replaceChildren();
   if (!rows.length) list.textContent = "No interrupted jobs or recent checksums.";
-  for (const {id,job,files,completed,problem,recheck} of rows) {
+  for (const {id,job,files,completed,problem,recheck,inspectable} of rows) {
     const card = document.createElement("div");
     card.className = "item";
     if (problem) {
@@ -478,22 +479,34 @@ function recovery(rows) {
     info.id = "jobInfo" + row;
     route.id = "jobRoute" + row;
     button.setAttribute("aria-labelledby", [button.id, info.id, route.id].join(" "));
+    function inspectSaved(interrupted) {
+      by("jobs").close();
+      const message = interrupted
+        ? "Only paths with saved checksums will be checked. A planned backup or retained original may still be at its original name. No files will be moved and the job will stay interrupted."
+        : "Check verified destinations, retained originals and previous versions with recorded checksums. Nothing will be changed.";
+      confirmAction(interrupted ? "Inspect interrupted job?" : "Recheck saved checksums?",
+        route.textContent + "\n\n" + message, () => {
+          sources = job.sources;
+          destination = job.destination;
+          mode = "test";
+          by("algorithm").value = algorithm;
+          by("expected").value = "";
+          render();
+          startJob(id, false, interrupted ? "inspect" : true);
+        });
+    }
+    if (!recheck && inspectable) {
+      const inspect = document.createElement("button");
+      inspect.id = "jobInspect" + row;
+      inspect.textContent = "Inspect";
+      inspect.setAttribute("aria-labelledby", [inspect.id, info.id, route.id].join(" "));
+      inspect.onclick = () => inspectSaved(true);
+      card.append(inspect);
+    }
     card.append(button,info,route);
     button.onclick = () => {
+      if (recheck) return inspectSaved(false);
       by("jobs").close();
-      if (recheck) {
-        confirmAction("Recheck saved checksums?", route.textContent +
-          "\n\nCheck verified destinations, retained originals and previous versions with recorded checksums. Nothing will be changed.", () => {
-            sources = job.sources;
-            destination = job.destination;
-            mode = "test";
-            by("algorithm").value = algorithm;
-            by("expected").value = "";
-            render();
-            startJob(id, false, true);
-          });
-        return;
-      }
       const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older and retain backups",replace:"Replace previously approved files and keep backups"}[job.conflict];
       confirmAction("Resume " + job.mode + "?", route.textContent + "\n\n" + policy + " · " + algorithm +
         (job.mode==="move" ? "\nVerified sources are renamed to recovery copies." : "") +
@@ -626,7 +639,7 @@ function update(s) {
         : s.skipped
           ? "Finished with skips"
           : mode === "test"
-            ? (rechecking ? "Recheck complete" : "Test complete")
+            ? (rechecking === "inspect" ? "Saved checksums match" : rechecking ? "Recheck complete" : "Test complete")
             : "Transfer complete"
     : stopping
       ? "Stopping…"

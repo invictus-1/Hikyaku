@@ -94,6 +94,19 @@ impl Fixture {
 }
 
 #[test]
+fn name_confirmation_stops_on_an_unrelated_same_length_file() {
+    let f = Fixture::new();
+    let c = Control::default();
+    let incoming = open(&f.job.sources[0], false).unwrap();
+    let error = confirm_name(&c, "replacement", &f.target, &incoming, 8).unwrap_err();
+    assert!(error.to_string().contains("Cannot confirm replacement"));
+    assert!(c.is_stopped());
+    assert!(c.safety_error.get().unwrap().contains("sample.bin"));
+    assert_eq!(fs::read(&f.target).unwrap(), b"previous");
+    assert_eq!(fs::read(&f.job.sources[0]).unwrap(), b"incoming");
+}
+
+#[test]
 fn verified_copy_retains_previous_version() {
     let f = Fixture::new();
     let c = f.attempt(None);
@@ -106,6 +119,16 @@ fn interrupted_publication_rechecks_then_recovers() {
     let f = Fixture::new();
     let c = f.attempt(Some(Fault::Interrupted));
     assert_eq!(c.failed.load(Relaxed), 1);
+    assert!(!f.target.try_exists().unwrap());
+    assert_eq!(fs::read(f.backup()).unwrap(), b"previous");
+    let path = f.jobs.join(f.id());
+    let before = fs::read(&path).unwrap();
+    let inspection = Control::default();
+    inspect_interrupted(&f.jobs, &f.id(), &inspection).unwrap();
+    assert_eq!(inspection.complete.load(Relaxed), 1);
+    assert_eq!(inspection.failed.load(Relaxed), 0);
+    assert_eq!(inspection.log.lock().unwrap()[0].source.file_name(), f.backup().file_name());
+    assert_eq!(fs::read(path).unwrap(), before);
     assert!(!f.target.try_exists().unwrap());
     assert_eq!(fs::read(f.backup()).unwrap(), b"previous");
     let retry = Control::default();

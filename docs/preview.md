@@ -5,7 +5,7 @@
 ## Check the package
 
 1. Compare the SHA-256 of the ZIP with its separate .zip.sha256 file. In PowerShell use **Get-FileHash -Algorithm SHA256** followed by the quoted ZIP path. A matching checksum detects a change against that copy of the digest. It does not establish who built an unsigned program.
-2. Extract into a **new, empty folder**. Keep every earlier version in its own folder. Compare the extracted files against SHA256SUMS.txt before launching. REVISION.txt identifies the source commit. DEPENDENCIES.json and THIRD-PARTY.txt cover the Windows Cargo dependency graph and HashLib4CPP. Review the native SDK terms separately before any distribution.
+2. Extract into a **new, empty folder**. Keep every earlier version in its own folder. Compare the extracted files against SHA256SUMS.txt before launching. REVISION.txt identifies the source commit. New previews include LICENSE.txt and SOURCE.txt. DEPENDENCIES.json and THIRD-PARTY.txt cover the Windows Cargo graph, HashLib4CPP and the Microsoft loader. See the [distribution review](distribution.md).
 3. For an offline smoke test from the extracted folder, run the PowerShell commands below. Exit code zero means the embedded BLAKE3 and SHA-256 test vectors passed. This check does not start the window or access your files.
 
 ~~~powershell

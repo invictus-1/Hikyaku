@@ -36,7 +36,7 @@ pub use paths::resolve_existing;
 #[path = "replacement_tests.rs"]
 mod replacement_tests;
 use journal::{Event, Journal, Proof, State};
-pub use journal::{Pending, history, pending, recheck, resume};
+pub use journal::{Pending, history, inspect_interrupted, pending, recheck, resume};
 pub use manifest::{export_manifest, verify_manifest};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
@@ -95,6 +95,7 @@ pub struct Control {
     #[cfg(test)]
     fault: Option<replacement_tests::Fault>,
     state: AtomicU8,
+    safety_error: std::sync::OnceLock<String>,
     parked: Mutex<usize>,
     wake: Condvar,
     pub timings: Option<Timings>,
@@ -144,6 +145,11 @@ impl Control {
     }
     pub fn stop(&self) {
         self.transition(STOPPED);
+    }
+    fn stop_for_safety(&self, message: String) -> io::Error {
+        let reason = self.safety_error.get_or_init(|| message);
+        self.stop();
+        issue(reason.clone())
     }
     fn transition(&self, next: u8) {
         // Serialize the state change with entering the wait. Stop is terminal.
@@ -768,6 +774,9 @@ fn dispatch(
         }
         Ok::<_, io::Error>(())
     })?;
+    if let Some(reason) = c.safety_error.get() {
+        return Err(issue(reason.clone()));
+    }
     c.checkpoint()?;
     if c.failed.load(Relaxed) == 0
         && let Some(j) = journal
@@ -910,7 +919,10 @@ fn identity(file: &File) -> io::Result<(u64, u32)> {
 }
 fn checked_identity(info: BY_HANDLE_FILE_INFORMATION) -> io::Result<(u64, u32)> {
     if info.nNumberOfLinks != 1 {
-        return Err(issue("Partial file has multiple hard links"));
+        return Err(issue("Expected exactly one hard link to the file"));
+    }
+    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
+        return Err(issue("Windows did not supply a file ID"));
     }
     Ok((
         ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
@@ -925,6 +937,8 @@ fn require_exclusive_partial() {
     };
     assert!(checked_identity(info).is_err());
     info.nNumberOfLinks = 1;
+    assert!(checked_identity(info).is_err());
+    info.nFileIndexLow = 1;
     assert!(checked_identity(info).is_ok());
 }
 fn sibling(path: &Path, original: &Path, tag: &str) -> io::Result<()> {
@@ -1007,8 +1021,7 @@ fn resume_data(
     }
     Ok(hash.finish())
 }
-// The writer still denies replacement. Check that the final name resolves
-// to that same file before renaming the source.
+// Keep the original handle open while checking each name after publication.
 fn check_publication(path: &Path, writer: &File, size: u64) -> io::Result<()> {
     let visible = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
@@ -1018,9 +1031,23 @@ fn check_publication(path: &Path, writer: &File, size: u64) -> io::Result<()> {
     let meta = visible.metadata()?;
     plain(&meta)?;
     if meta.len() != size || identity(&visible)? != identity(writer)? {
-        return Err(issue("Final destination changed"));
+        return Err(issue("File identity or size changed"));
     }
     Ok(())
+}
+fn confirm_name(
+    c: &Control,
+    role: &str,
+    path: &Path,
+    handle: &File,
+    size: u64,
+) -> io::Result<()> {
+    check_publication(path, handle, size).map_err(|err| {
+        c.stop_for_safety(format!(
+            "Cannot confirm {role} at {}. Keep all versions and inspect the file report. {err}",
+            path.display()
+        ))
+    })
 }
 // Read the previous version through the same handle that will be renamed.
 // A failure to read any named stream leaves the existing destination intact.
@@ -1090,6 +1117,7 @@ fn process(
                 }
                 c.checkpoint()?;
                 rename(&backup, &e.target)?;
+                confirm_name(c, "recovered version", &e.target, &backup, *length)?;
             } else if !e.target.try_exists()? {
                 return Err(issue(format!(
                     "Destination and previous version are missing. Inspect {}",
@@ -1100,6 +1128,10 @@ fn process(
     }
     let mut src = open(&e.source, moving)?;
     let m = src.metadata()?;
+    if moving {
+        // Decline linked or unidentified sources before publishing anything.
+        identity(&src)?;
+    }
     if m.len() != e.size || m.last_write_time() != task.modified {
         return Err(issue("Source size or modification time changed since scan"));
     }
@@ -1286,11 +1318,12 @@ fn process(
         task.save(record, true)?;
         c.checkpoint()?;
         rename(&old, &save)?;
+        confirm_name(c, "previous version", &save, &old, meta.len())?;
         #[cfg(test)]
         if matches!(c.fault, Some(replacement_tests::Fault::Interrupted)) {
             return Err(issue("Simulated interruption after backup"));
         }
-        backup = Some((old, save));
+        backup = Some((old, save, meta.len()));
     }
     let base = e.target.clone();
     let mut number = 2;
@@ -1315,17 +1348,18 @@ fn process(
                 number += 1;
             }
             Err(err) => {
-                if let Some((old, save)) = &backup
-                    && publish(old).is_err()
-                {
-                    e.detail
-                        .push_str(&format!(" Previous version at {}", save.display()))
+                if let Some((old, save, len)) = &backup {
+                    if publish(old).is_err() {
+                        e.detail.push_str(&format!(" Previous version at {}", save.display()))
+                    } else {
+                        confirm_name(c, "restored version", &e.target, old, *len)?;
+                    }
                 }
                 return Err(err);
             }
         }
     }
-    e.detail = backup.map_or_else(String::new, |(_, p)| {
+    e.detail = backup.as_ref().map_or_else(String::new, |(_, p, _)| {
         format!("Previous version at {}", p.display())
     });
     e.status = if alg == "Off" { "Copied" } else { "Verified" }.into();
@@ -1344,17 +1378,23 @@ fn process(
             )?;
         }
         c.checkpoint()?;
-        check_publication(&e.target, &out, e.size).map_err(|err| {
-            c.stop();
-            issue(format!(
-                "Cannot confirm the final destination. Source left in place. {err}"
-            ))
-        })?;
+        confirm_name(c, "move destination", &e.target, &out, e.size)?;
+        if let Some((old, path, len)) = &backup {
+            confirm_name(c, "previous version", path, old, *len)?;
+        }
+        if c.is_stopped() {
+            return Err(issue("Stopped before the source rename"));
+        }
         rename(&src, &save)
             .map_err(|err| issue(format!("Copy verified. Source left in place. {err}")))?;
         e.detail
             .push_str(&format!(" Original retained at {}", save.display()));
+        confirm_name(c, "retained original", &save, &src, e.size)?;
+        confirm_name(c, "move destination", &e.target, &out, e.size)?;
         e.status = "Moved".into();
+    } else if let Some((old, path, len)) = &backup {
+        confirm_name(c, "replacement", &e.target, &out, e.size)?;
+        confirm_name(c, "previous version", path, old, *len)?;
     } else if alg == "Off"
         && matches!(
             job.conflict,

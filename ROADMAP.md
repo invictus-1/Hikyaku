@@ -4,7 +4,7 @@
 
 **23 of 29 items complete (79%)** · Safety 8/9 · Explorer and updates 7/8 · Performance 7/8 · Release 1/4. Each item counts once, regardless of effort.
 
-**Next goal · 80%** requires 24 completed items (83% rounded). One milestone remains to cross that threshold. Live Explorer cut and desktop destination trials still need an isolated desktop and disposable files.
+**Next goal · 80%** requires 24 completed items (83% rounded). The [final validation plan](docs/final-validation.md) groups the six remaining milestones. New development work is awaiting testing. No credit is counted for a prepared trial.
 
 **Post-restart audit** · [The 21 December checks passed](docs/notes.md#21-december-2026--post-restart-audit) for 62,061 benchmark and device outputs, six stopped partials, the Explorer fixture and seven sets of recovery tests. This is a separate release check. The earlier missing-file incident remains open.
 
@@ -54,7 +54,7 @@
 
 - [ ] Test clean install, upgrades, older journals, screen readers, keyboard navigation and all three themes at high DPI. [Hidden WebView2 and Windows UI Automation](docs/notes.md#21-december-2026--windows-accessibility-and-older-jobs) passed at 150%. Keyboard checks passed at 100%, 150% and 200%. A visible screen reader trial and a clean Windows account trial through upgrade and rollback remain.
 - [x] Add [checksum manifest import and export](README.md#portable-checksum-lists), [queue controls](README.md#copy-queue) and [clearer recovery instructions](docs/safety.md#after-an-interruption).
-- [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback. [Local package checks and rollback](docs/preview.md) are documented. SDK terms, project licensing, a signing certificate and public release checks remain open.
+- [ ] Review dependencies and distribution licensing, sign the Windows build, publish independent SHA-256 checksums and document rollback. GPL-3.0-only was selected for Hikyaku. [Distribution review](docs/distribution.md) covers SDK notices and local source staging. The source package, static loader review, signing and public checks remain open.
 - [ ] Test the update reminder against a real stable release from an older build. [Offline upgrade and reminder tests](docs/notes.md#21-december-2026--update-preferences-across-windows) passed. The public endpoint still has no stable release. Keep installation user-initiated.
 
 **Exit criteria** · All safety blockers are closed. Each supported feature has passing evidence in the [notes](docs/notes.md), with remaining limitations in the release notes.

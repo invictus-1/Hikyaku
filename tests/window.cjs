@@ -198,6 +198,25 @@ for (const cut of [false,true]) {
   assert.equal(start.job.conflict,"ask");
   w.close();
 }
+for (const accept of [false,true]) {
+  const {w,by,messages}=launch();
+  w.receive({jobs:[{id:"215-1.job",inspectable:true,recheck:false,files:2,completed:1,
+    job:{mode:"move",sources:fixture.paste,destination:fixture.dest,workers:2,algorithm:"BLAKE3",conflict:"replace"}}]});
+  assert.equal(by("joblist").querySelector("button").textContent,"Inspect");
+  by("jobInspect0").click();
+  assert.match(by("explain").textContent,/stay interrupted/);
+  if(accept) by("approve").click();
+  else by("confirm").close();
+  assert(!messages.some(v=>["start","recheck","resolve"].includes(v.cmd)));
+  const requests=messages.filter(v=>v.cmd==="inspect");
+  assert.equal(requests.length,Number(accept));
+  if(accept) {
+    assert.equal(requests[0].resume,"215-1.job");
+    assert.equal(requests[0].job.mode,"test");
+    assert.equal(requests[0].manifest,null);
+  }
+  w.close();
+}
 for(const result of ["pass","stop","hold","skipped","error"]) {
   const {w,by,messages}=launch();
   const starts=()=>messages.filter(v=>v.cmd==="start");

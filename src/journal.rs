@@ -228,6 +228,7 @@ pub enum Pending {
         files: usize,
         completed: usize,
         recheck: bool,
+        inspectable: bool,
     },
     Unavailable {
         id: String,
@@ -296,6 +297,7 @@ fn list(dir: &Path, recent: usize) -> io::Result<Vec<Pending>> {
         }
         rows.push(Pending::Ready {
             recheck: closed,
+            inspectable: !closed && (count > 0 || journal.states.values().any(|s| s.previous_proof.is_some())),
             id,
             job: snapshot.job,
             files: if closed { count } else { snapshot.items.len() },
@@ -307,7 +309,7 @@ fn list(dir: &Path, recent: usize) -> io::Result<Vec<Pending>> {
 }
 #[path = "audit.rs"]
 mod audit;
-pub use audit::recheck;
+pub use audit::{inspect_interrupted, recheck};
 fn validate_id(id: &str) -> io::Result<()> {
     if !id
         .strip_suffix(".job")
@@ -494,6 +496,26 @@ mod published_tests {
             assert_eq!(pending(&self.jobs).unwrap().len(), 1);
         }
     }
+    #[test]
+    fn inspection_reports_both_paths_without_resuming_an_ambiguous_move() {
+        let f = fixture(false, b"good", None);
+        File::create_new(&f.src).unwrap().write_all(b"good").unwrap();
+        let path = f.jobs.join(&f.id);
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(&history(&f.jobs).unwrap()[..],
+            [Pending::Ready {inspectable: true, recheck: false, ..}]));
+        let c = Control::default();
+        inspect_interrupted(&f.jobs, &f.id, &c).unwrap();
+        assert_eq!(c.complete.load(Relaxed), 1);
+        assert_eq!(c.failed.load(Relaxed), 1);
+        assert_eq!(c.log.lock().unwrap()[1].source, f.retained);
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert_eq!(fs::read(&f.src).unwrap(), b"good");
+        assert_eq!(fs::read(&f.dst).unwrap(), b"good");
+        assert!(!f.retained.exists());
+        f.blocked("original path");
+    }
+
     #[test]
     fn interrupted_move_verifies_both_paths_before_closing() {
         let f = fixture(false, b"good", Some(b"good"));

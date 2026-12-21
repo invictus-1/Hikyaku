@@ -18,7 +18,7 @@
 An older unfinished move or reviewed collision may lack the new source identity record. An older backup may also have a saved path without a checksum. Recovery marks these unsafe retries **Unavailable** before starting any item in the batch. Leave all files in place, compare both versions independently and start a fresh transfer to an empty folder. Completed jobs with saved digests can still be rechecked. An interrupted publication with recorded checksums can still be inspected and a verified backup can still be restored.
 
 1. Leave the source folder, destination and any siblings ending in `-partial`, `-previous` or `-moved` unchanged. If a drive disconnected, reconnect the original volume before retrying.
-2. Open **Recovery** and confirm the recorded route. Choose **Recheck** for a completed job or **Resume** for an interrupted one. If the previous version is present under its backup name and the destination is empty, Resume verifies recorded checksums before restoring it.
+2. Open **Recovery** and confirm the recorded route. Choose **Recheck** for a completed job. For an interrupted one, choose **Inspect** when available before considering **Resume**. Inspect leaves the job open. Resume can write files. If the previous version is present under its backup name and the destination is empty, Resume verifies recorded checksums before restoring it.
 3. If the file report says that a backup is missing, changed or ambiguous, stop and save the report. Compare independent copies in a separate folder. Never treat a partial as complete. Older approved jobs may lack a file ID. Review those collisions again in a new transfer after accounting for both versions.
 
 ## Scope
@@ -28,6 +28,14 @@ Designed for ordinary local files. The scanner rejects reparse points, offline f
 Creation and modification times, the read-only flag, ordinary directory structure, empty folders and supported named data streams are handled. Verification of named streams is separate from the displayed primary stream digest. Test mode reads the primary stream only. Hikyaku does not replicate security descriptors, ownership, all attributes, compression, sparse allocation or hard link relationships. New files inherit destination permissions. Use an appropriate destination for private files.
 
 The source tree is scanned before transfer. There is no filesystem snapshot, persistent queue, unattended retry or whole-batch rollback. Avoid mutable directory trees, hostile shared destinations and concurrent renames. File-level locks do not protect all filesystem aliases or prevent another process changing a file after it is closed.
+
+## Inspecting an interruption
+
+The development build offers **Inspect** for readable interrupted jobs with saved verification records. It checks recorded destination, retained original and previous version paths, including a backup recorded before the incoming file was published. It never resumes a transfer, restores a backup or appends to the journal. Missing or mismatched paths appear separately in the file report. A missing planned recovery name can mean that its rename did not happen. Check the original location as well.
+
+**Saved checksums match** covers the reported paths only. Bytes without a saved checksum, unverified entries, and incomplete staging files are outside that result. Review the report before deciding whether to resume. If the journal is unavailable, preserve it and use an independent manifest.
+
+The development build also checks the identities and sizes of names after a replacement, backup restoration or verified move while the relevant handles remain open. A failed name check stops further dispatch and preserves the error in the report. Concurrent operations may already have completed. Moves decline multiply linked or unidentified source files. These safeguards are pending validation and cannot prevent later quarantine or deletion by another program.
 
 ## Restarting an interrupted job
 

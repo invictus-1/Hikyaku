@@ -410,6 +410,9 @@ h3 {
 #conflicts .end {flex-wrap:wrap}
 #duplicatesList {max-height:41vh;overflow:auto;user-select:text}
 #duplicatesList .item b {white-space:normal}
+#jobs {width: min(620px, 94vw)}
+#joblist .item {display: flow-root}
+#joblist .item b {white-space: normal}
 #items, #joblist {
   max-height: 55vh;
   overflow: auto;

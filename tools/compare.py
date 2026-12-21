@@ -158,14 +158,14 @@ def portable(path, verify):
                 "Threads=2\nBuffers=10\nBufferSize=1048576\n")
 
 
-def teracopy(folder, src, dst, verify, count):
+def teracopy(folder, src, dst, verify, count, timeout=180):
     def logs():
         return set((folder / "History").glob("*.db")) - {folder / "History/main.db"}
     old = logs()
     start = time.perf_counter()
     proc = subprocess.Popen([folder / "TeraCopy.exe", "Copy", src, dst, "/SkipAll", "/Close"],
                             cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW)
-    if proc.wait(timeout=180):
+    if proc.wait(timeout=timeout):
         raise RuntimeError("TeraCopy failed")
     wall = time.perf_counter() - start
     log, = logs() - old

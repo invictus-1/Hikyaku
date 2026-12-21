@@ -212,8 +212,9 @@ fn main() {
  let list=dir.as_deref().ok_or_else(||std::io::Error::other("Local app data folder unavailable")).and_then(hikyaku::transfer::history);
  let _=proxy.send_event(Msg::Js(match list{Ok(rows)=>json!({"jobs":rows}),Err(e)=>json!({"warn":format!("Cannot list interrupted transfers. {e}")})}));
  });}
- "start" | "recheck" if !running=>{
- let audit = v["cmd"]=="recheck";
+ "start" | "recheck" | "inspect" if !running=>{
+ let inspecting = v["cmd"]=="inspect";
+ let audit = inspecting || v["cmd"]=="recheck";
  let Ok(job)=serde_json::from_value::<Job>(v["job"].clone())else{show(&web,json!({"done":true,"error":"Invalid transfer settings"}));return};
  pending=None;busy.store(true,Relaxed);running=true;
  ctl=Arc::new(Control::default());let c=ctl.clone();
@@ -233,7 +234,7 @@ fn main() {
  verify_manifest(&job,&c,&path)
  }else if audit {
  let id=resume_id.ok_or_else(||std::io::Error::other("Missing verification record"))?;
- recheck(&dir,&id,&c)
+ if inspecting {inspect_interrupted(&dir,&id,&c)} else {recheck(&dir,&id,&c)}
  }else if let Some(id)=resume_id{resume(&dir,&id,&c)}else{run_interactive(&job,&c,&dir,&|rows|{
  let (tx,rx)=std::sync::mpsc::channel();
  let data=json!({"collisions":rows,"moving":matches!(job.mode,Mode::Move)});

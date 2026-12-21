@@ -47,7 +47,7 @@
 <div id="queueRows"></div><p id="queueState" role="status"></p>
 <div class="end"><button id="queueClose">Back</button><button id="holdQueue">Hold after current</button><button id="runQueue" class="primary">Run queue</button></div>
 </dialog>
-<dialog id="jobs" aria-labelledby="jobsTitle"><h2 id="jobsTitle">Recovery &amp; recent transfers</h2><p>Resume interrupted jobs or recheck up to five recent verified transfers. Rechecking only reads files.</p><details class="recoveryHelp"><summary>Which files should I keep?</summary>
+<dialog id="jobs" aria-labelledby="jobsTitle"><h2 id="jobsTitle">Recovery &amp; recent transfers</h2><p>Inspect and Recheck only read files with saved checksums. Resume restarts unfinished work.</p><details class="recoveryHelp"><summary>Which files should I keep?</summary>
 <p>Keep the original, the destination and any files ending in <b>-partial</b>, <b>-previous</b> or <b>-moved</b>. Leave their names unchanged for Resume.</p>
 <p>Resume checks recorded copies and retries unfinished work. Recheck only reads files. If a check fails, open the file report, save it and compare both versions in a separate folder before retrying.</p></details><div id="joblist"></div><div class="end"><button onclick="by('jobs').close()">Close</button></div></dialog>
 <dialog id="details" aria-labelledby="detailTitle"><h2 id="detailTitle"></h2><div id="items"></div><div class="end"><button id="more" hidden>Show more</button><button id="exportList" hidden>Save checksums</button><button id="save">Save JSON</button><button id="clear">Clear selection</button><div class="spacer"></div><button class="primary" onclick="by('details').close()">Done</button></div></dialog>
