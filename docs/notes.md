@@ -2,6 +2,16 @@
 
 [Roadmap](../ROADMAP.md) · [File safety](safety.md) · [Benchmark report](benchmark.md)
 
+## 21 December 2026 · Package and rebuild
+
+**Build** · The local unsigned x64 preview and its source kit both identify [04ac0ca617e4](https://github.com/invictus-1/Hikyaku/tree/04ac0ca617e4851d866bb77e5bba4b8379c00883). Both ZIP sidecars, internal inventories and CRC checks passed. The Windows archive contained nine entries. The source archive contained 105 project files matching the Git objects, 133 registry archives matching Cargo.lock and two records. The previous executable stayed byte-for-byte intact. No previous code ran during packaging.
+
+**Rebuild** · A separate offline release build from the extracted project used a fresh build directory and the populated Cargo cache. Both executables passed the offline BLAKE3 and SHA-256 self-check. Each was 2,666,496 bytes. The 24 differing bytes were confined to PE and debug timestamps and the CodeView identifier. Code and resource sections matched exactly. The build is not byte-reproducible. This check does not establish a fresh-account upgrade or resolve the [distribution questions](distribution.md).
+
+**Additional file tests** · Seven more release tests passed, bringing the selected Rust suites to 71 before the separate desktop and online checks. They exercised an alternate data stream, locked input, stopping and overlap rejection, checksum mismatch, a 160-worker tree copy, eight competing writers to a new destination and a 256 MiB copy with each of BLAKE3, XXH3-128 and verification off. A separate SHA-256 audit matched 325 outputs. The directory tree retained an empty directory and the stream test retained the original Zone.Identifier bytes. Timing during compilation was excluded from the benchmark comparison.
+
+The portable archives remain local. No signing, public binary release or change to endpoint protection was performed.
+
 ## 21 December 2026 · Final validation
 
 **Scope** · The first validation pass used the 6f19864 changes, formatting fixes and updated test harnesses. The [remaining checks](final-validation.md) include a clean account, live Explorer routing, more hardware and release delivery. The missing-file investigation still blocks release.

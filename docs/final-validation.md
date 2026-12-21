@@ -25,6 +25,7 @@ cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline --release --lib --test legacy --test recheck --test manifest --test recovery --bin Hikyaku-Windows -- --test-threads=1
 node tests/window.cjs
+node tests/report.cjs
 python -B tests/benchmark.py
 python -B tests/accessibility.py
 cargo test --locked --offline --release --bin Hikyaku-Windows window_tests::hidden_webview -- --ignored --exact --nocapture

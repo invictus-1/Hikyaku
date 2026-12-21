@@ -40,4 +40,5 @@ function check(log,report,workloads) {
 }
 check("docs/review.jsonl","docs/compare.html",["small","mixed","large"]);
 check("docs/usb.jsonl","docs/usb.html",["usb-mixed"]);
-console.log("All 18 NVMe and USB chart views match the raw logs.");
+check("docs/cross-volume.jsonl","docs/cross-volume.html",["small","mixed"]);
+console.log("All 27 single-drive, USB and cross-drive chart views match the raw logs.");
