@@ -53,6 +53,38 @@ fn unresolved_destination_never_starts_a_transfer() {
 }
 
 #[test]
+fn verify_multiple_streams_including_empty_and_unicode() {
+    let (jobs, job) = fixture();
+    let streams: [(&str, &[u8]); 4] = [
+        ("Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3"),
+        ("empty", b""),
+        ("注記", b"note"),
+        ("extra", &[0x5a; 8193]),
+    ];
+    for (name, data) in streams {
+        let src = job.sources[0].with_file_name(format!("sample.txt:{name}"));
+        fs::File::create_new(src).unwrap().write_all(data).unwrap();
+    }
+    let c = Control::default();
+    run_saved(&job, &c, &jobs).unwrap();
+    assert_eq!(c.complete.load(Relaxed), 1);
+    for (name, data) in streams {
+        let dst = job.destination.join(format!("sample.txt:{name}"));
+        assert_eq!(fs::read(dst).unwrap(), data);
+    }
+    let Pending::Ready {
+        id, recheck: true, ..
+    } = history(&jobs).unwrap().remove(0)
+    else {
+        panic!("Missing verified stream record")
+    };
+    let checked = Control::default();
+    recheck(&jobs, &id, &checked).unwrap();
+    assert_eq!(checked.failed.load(Relaxed), 0);
+    assert_eq!(checked.complete.load(Relaxed), 1);
+}
+
+#[test]
 fn copy_recheck_is_read_only_and_detects_stream_changes() {
     let (jobs, job) = fixture();
     fs::File::create_new(job.sources[0].with_file_name("sample.txt:marker"))

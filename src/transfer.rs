@@ -242,6 +242,92 @@ fn guard_dir(path: &Path) -> io::Result<File> {
     }
     Ok(f)
 }
+// A fixed, aligned FILE_STREAM_INFO buffer for the common single ::$DATA
+// record. Do not walk offsets or interpret partial results on overflow.
+#[repr(C, align(8))]
+#[derive(Default)]
+struct StreamProbe {
+    next: u32,
+    name_bytes: u32,
+    size: i64,
+    allocated: i64,
+    name: [u16; 32],
+}
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(StreamProbe, next) == offset_of!(FILE_STREAM_INFO, NextEntryOffset));
+    assert!(offset_of!(StreamProbe, name_bytes) == offset_of!(FILE_STREAM_INFO, StreamNameLength));
+    assert!(offset_of!(StreamProbe, size) == offset_of!(FILE_STREAM_INFO, StreamSize));
+    assert!(offset_of!(StreamProbe, name) == offset_of!(FILE_STREAM_INFO, StreamName));
+};
+impl StreamProbe {
+    fn unnamed_only(&self, expected: u64) -> bool {
+        self.next == 0
+            && self.size >= 0
+            && self.size as u64 == expected
+            && self.name_bytes == 14
+            && self.name[..7].iter().copied().eq("::$DATA".encode_utf16())
+    }
+}
+fn only_default_stream(file: &File, expected: u64) -> bool {
+    let mut probe = StreamProbe::default();
+    // SAFETY: the handle remains open throughout the call. The stack buffer
+    // is 8-byte aligned and all bit patterns are valid for its integer fields.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            std::ptr::from_mut(&mut probe).cast(),
+            std::mem::size_of::<StreamProbe>() as u32,
+        )
+    };
+    ok != 0 && probe.unnamed_only(expected)
+}
+#[test]
+fn stream_probe_requires_one_complete_unnamed_record() {
+    let mut probe = StreamProbe {
+        size: 42,
+        name_bytes: 14,
+        ..Default::default()
+    };
+    for (slot, unit) in probe.name.iter_mut().zip("::$DATA".encode_utf16()) {
+        *slot = unit;
+    }
+    assert!(probe.unnamed_only(42));
+    assert!(!probe.unnamed_only(41));
+    probe.next = 40;
+    assert!(!probe.unnamed_only(42));
+    probe.next = 0;
+    for length in [0, 7, 12, 13, 15, 16, u32::MAX] {
+        probe.name_bytes = length;
+        assert!(!probe.unnamed_only(42));
+    }
+    probe.name_bytes = 14;
+    probe.name[1] = b'a' as u16;
+    assert!(!probe.unnamed_only(42));
+}
+#[test]
+fn stream_probe_defers_to_enumeration_for_extra_streams() {
+    let root = PathBuf::from("local").join(format!(
+        "stream-probe-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let p = root.join("ordinary.bin");
+    File::create_new(&p).unwrap().write_all(b"content").unwrap();
+    assert!(only_default_stream(&open(&p, false).unwrap(), 7));
+    for i in 1..=12 {
+        File::create_new(stream_path(&p, &format!(":note{i}")))
+            .unwrap()
+            .write_all(b"note")
+            .unwrap();
+        assert!(!only_default_stream(&open(&p, false).unwrap(), 7));
+        assert_eq!(streams(&p).unwrap().len(), i);
+    }
+}
 fn streams(p: &Path) -> io::Result<Vec<String>> {
     let mut data = WIN32_FIND_STREAM_DATA::default();
     let mut names = vec![];
@@ -933,10 +1019,12 @@ fn checked_identity(info: BY_HANDLE_FILE_INFORMATION) -> io::Result<(u64, u32)> 
 fn require_exclusive_partial() {
     let mut info = BY_HANDLE_FILE_INFORMATION {
         nNumberOfLinks: 2,
+        nFileIndexLow: 1,
         ..Default::default()
     };
     assert!(checked_identity(info).is_err());
     info.nNumberOfLinks = 1;
+    info.nFileIndexLow = 0;
     assert!(checked_identity(info).is_err());
     info.nFileIndexLow = 1;
     assert!(checked_identity(info).is_ok());
@@ -1208,7 +1296,15 @@ fn process(
     }
     // Preserve named streams (including Mark of the Web). Refuse publication
     // when the destination cannot store them.
-    for name in streams(&e.source)? {
+    let names = if !moving
+        && matches!(job.conflict, Conflict::Skip | Conflict::Both)
+        && only_default_stream(&src, e.size)
+    {
+        Vec::new()
+    } else {
+        streams(&e.source)?
+    };
+    for name in names {
         let mut from = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
