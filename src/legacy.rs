@@ -6,6 +6,8 @@ unsafe extern "C" {
     fn legacy_free(h: *mut c_void);
 }
 struct Legacy(*mut c_void);
+// SAFETY: the object is plain memory of its own, used by one thread at a time.
+unsafe impl Send for Legacy {}
 impl Drop for Legacy {
     fn drop(&mut self) {
         unsafe { legacy_free(self.0) }

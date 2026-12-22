@@ -1,6 +1,6 @@
 //! Windows may allow normalized NT paths but deny the volume-to-letter lookup.
 //! Keep the original drive letter for all I/O. Never open a device namespace path.
-use super::*;
+use super::{disk::Identity, *};
 use std::path::{Component, Prefix};
 
 const DRIVE_REMOVABLE: u32 = 2;
@@ -56,6 +56,11 @@ fn drive_path(path: &Path) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     Some((root, absolute))
+}
+
+/// The path inside its drive as the file system knows it, after every redirection.
+pub(super) fn plain_name(file: &File) -> io::Result<Vec<u16>> {
+    final_name(file, VOLUME_NAME_NONE)
 }
 
 fn final_name(file: &File, flags: u32) -> io::Result<Vec<u16>> {
@@ -115,7 +120,7 @@ fn anchored(root: &Path, original: &Path, path: &Path) -> io::Result<PathBuf> {
     if final_name(&anchor, VOLUME_NAME_NONE)? != [b'\\' as u16] {
         return Err(issue("Expected a volume root"));
     }
-    let (_, serial) = identity(&anchor)?;
+    let serial = Identity::of(&anchor)?.volume;
     // Check every parent without following reparse points and keep them
     // open while validating the selected item and its reopened identity.
     let mut guards = Vec::new();
@@ -128,12 +133,12 @@ fn anchored(root: &Path, original: &Path, path: &Path) -> io::Result<PathBuf> {
     let selected = attributes(original)?;
     let relative = path.as_os_str().encode_wide().skip(6).collect::<Vec<_>>(); // strip \\?\X:
     checked_name(&device, &relative, &final_name(&selected, VOLUME_NAME_NT)?)?;
-    let id = identity(&selected)?;
-    if id.0 == 0 || id.1 != serial || final_name(&selected, VOLUME_NAME_NONE)? != relative {
+    let id = Identity::of(&selected)?;
+    if id.file.is_none() || id.volume != serial || final_name(&selected, VOLUME_NAME_NONE)? != relative {
         return Err(issue("Removable volume or path mismatch"));
     }
     let reopened = attributes(path)?;
-    if identity(&reopened)? != id {
+    if !Identity::of(&reopened)?.same_file(&id) {
         return Err(issue("Item changed while resolving its path"));
     }
     checked_name(&device, &relative, &final_name(&reopened, VOLUME_NAME_NT)?)?;

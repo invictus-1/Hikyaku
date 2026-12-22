@@ -3,7 +3,7 @@ use digest::DynDigest;
 mod legacy;
 use xxhash_rust::{xxh3::Xxh3, xxh32::Xxh32, xxh64::Xxh64};
 
-pub struct Hash(Box<dyn Streaming>);
+pub struct Hash(Box<dyn Streaming + Send>);
 trait Streaming {
     fn push(&mut self, data: &[u8]);
     fn finish(self: Box<Self>) -> String;
@@ -17,16 +17,16 @@ impl<T, F: Fn(&mut T, &[u8]), G: FnOnce(T) -> String> Streaming for State<T, F, 
         (self.2)(self.0)
     }
 }
-fn state<T: 'static>(
+fn state<T: Send + 'static>(
     t: T,
-    f: impl Fn(&mut T, &[u8]) + 'static,
-    g: impl FnOnce(T) -> String + 'static,
+    f: impl Fn(&mut T, &[u8]) + Send + 'static,
+    g: impl FnOnce(T) -> String + Send + 'static,
 ) -> Hash {
     Hash(Box::new(State(t, f, g)))
 }
-fn crypto(t: impl DynDigest + 'static) -> Hash {
+fn crypto(t: impl DynDigest + Send + 'static) -> Hash {
     state(
-        Box::new(t) as Box<dyn DynDigest>,
+        Box::new(t) as Box<dyn DynDigest + Send>,
         |h, b| h.update(b),
         |h| h.finalize().iter().map(|v| format!("{v:02x}")).collect(),
     )

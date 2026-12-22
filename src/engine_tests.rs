@@ -1,0 +1,792 @@
+//! Copies made-up files below `local/tests`. Tests that move or replace files
+//! are marked `ignore`: they run on a test PC only.
+use super::{disk::*, *};
+use std::os::windows::fs::FileExt;
+
+
+struct Place {
+    root: PathBuf,
+    src: PathBuf,
+    dst: PathBuf,
+    jobs: PathBuf,
+}
+fn place(name: &str) -> Place {
+
+    let base = std::env::var_os("HIKYAKU_TESTS").map_or_else(|| "local/tests".into(), PathBuf::from);
+    let root = base.join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        ID.fetch_add(1, Relaxed)
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let p = Place {
+        src: root.join("src"),
+        dst: root.join("dst"),
+        jobs: root.join("jobs"),
+        root,
+    };
+    fs::create_dir(&p.src).unwrap();
+    fs::create_dir(&p.dst).unwrap();
+    p
+}
+fn data(n: usize, seed: u64) -> Vec<u8> {
+    let mut b = vec![0; n];
+    blake3::Hasher::new()
+        .update(&seed.to_le_bytes())
+        .finalize_xof()
+        .fill(&mut b);
+    b
+}
+impl Place {
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.src.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        p
+    }
+    fn job(&self, conflict: Conflict) -> Job {
+        Job {
+            sources: vec![self.src.clone()],
+            destination: self.dst.clone(),
+            mode: Mode::Copy,
+            conflict,
+            algorithm: "BLAKE3".into(),
+            workers: 0,
+            expected: String::new(),
+            originals: Originals::Bin,
+        }
+    }
+    fn out(&self, name: &str) -> PathBuf {
+        self.dst.join("src").join(name)
+    }
+    /// Every file below the destination, with its content.
+    fn found(&self) -> Vec<(String, Vec<u8>)> {
+        let mut list = vec![];
+        let mut pending = vec![self.dst.clone()];
+        while let Some(d) = pending.pop() {
+            for e in fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    pending.push(p);
+                } else {
+                    let name = p.strip_prefix(&self.dst).unwrap().display().to_string();
+                    list.push((name, fs::read(p).unwrap()));
+                }
+            }
+        }
+        list.sort();
+        list
+    }
+    fn no_leftovers(&self) {
+        for (name, _) in self.found() {
+            assert!(!name.contains("hikyaku"), "{name}");
+        }
+    }
+}
+fn status(c: &Control, name: &str) -> Entry {
+    c.log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.source.ends_with(name))
+        .unwrap_or_else(|| panic!("no entry for {name}"))
+        .clone()
+}
+fn clean(c: &Control) {
+    assert_eq!(
+        c.failed.load(Relaxed),
+        0,
+        "{:?}",
+        c.log.lock().unwrap().iter().find(|e| e.status == "Failed")
+    );
+}
+const SIZES: [usize; 12] = [
+    0,
+    1,
+    4095,
+    4096,
+    4097,
+    65_537,
+    BLOCK - 1,
+    BLOCK,
+    BLOCK + 1,
+    2 * BLOCK,
+    3 * BLOCK + 5,
+    17 * BLOCK + 4096,
+];
+use super::engine::BLOCK;
+
+#[test]
+fn every_size_arrives_with_the_checksum_of_its_content() {
+    for alg in ["BLAKE3", "SHA-256", "MD5", "Off"] {
+        let p = place("sizes");
+        for (i, n) in SIZES.iter().enumerate() {
+            p.file(&format!("f{i}.bin"), &data(*n, i as u64));
+        }
+        let mut job = p.job(Conflict::Skip);
+        job.algorithm = alg.into();
+        let c = Control::default();
+        run_saved(&job, &c, &p.jobs).unwrap();
+        clean(&c);
+        let total = SIZES.iter().sum::<usize>() as u64;
+        assert_eq!(c.bytes.load(Relaxed), total);
+        assert_eq!(c.total.load(Relaxed), total);
+        if alg != "Off" {
+            assert_eq!(c.checked.load(Relaxed), total);
+        }
+        for (i, n) in SIZES.iter().enumerate() {
+            let name = format!("f{i}.bin");
+            let bytes = data(*n, i as u64);
+            assert_eq!(fs::read(p.out(&name)).unwrap(), bytes, "{alg} {n}");
+            let e = status(&c, &name);
+            if alg == "Off" {
+                assert_eq!((e.status.as_str(), e.hash.as_str()), ("Copied", ""));
+            } else {
+                let mut h = hasher(alg, false);
+                h.update(&bytes);
+                assert_eq!((e.status.as_str(), e.hash), ("Verified", h.finish()));
+            }
+        }
+        p.no_leftovers();
+        assert!(pending(&p.jobs).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn names_dates_attributes_and_streams_are_kept() {
+    let p = place("kept");
+    let deep = "ü/飛脚/a folder with quite a long name that goes on and on/".repeat(6);
+    let names = [
+        "plain.txt".to_owned(),
+        "飛脚 🕊.txt".into(),
+        format!("{deep}deep.txt"),
+        "large.bin".into(),
+    ];
+    for (i, n) in names.iter().enumerate() {
+        let bytes = if n == "large.bin" {
+            data(BLOCK * 2 + 77, 5)
+        } else {
+            data(100, i as u64)
+        };
+        let f = p.file(n, &bytes);
+        fs::write(stream_path(&f, ":Zone.Identifier"), b"[ZoneTransfer]\r\nZoneId=3").unwrap();
+        fs::write(stream_path(&f, ":empty"), b"").unwrap();
+        fs::write(stream_path(&f, ":注"), data(9000, 77)).unwrap();
+        let basic = Basic {
+            created: 130_000_000_000_000_000 + i as i64,
+            modified: 131_000_000_000_000_000 + i as i64,
+            attributes: FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
+        };
+        basic
+            .apply(&File::options().write(true).open(&f).unwrap())
+            .unwrap();
+    }
+    // A name Windows itself can't type.
+    fs::write(p.src.join("trailing. "), b"dot").unwrap();
+    fs::create_dir(p.src.join("empty folder")).unwrap();
+    let dates = Basic {
+        created: 129_000_000_000_000_000,
+        modified: 129_500_000_000_000_000,
+        attributes: FILE_ATTRIBUTE_HIDDEN,
+    };
+    for d in ["empty folder", "ü", ""] {
+        dates.apply_folder(&p.src.join(d)).unwrap();
+    }
+    let c = Control::default();
+    run_saved(&p.job(Conflict::Skip), &c, &p.jobs).unwrap();
+    clean(&c);
+    for n in &names {
+        let (a, b) = (p.src.join(n), p.out(n));
+        let (x, y) = (Basic::of(&fs::metadata(&a).unwrap()), Basic::of(&fs::metadata(&b).unwrap()));
+        assert_eq!(format!("{x:?}"), format!("{y:?}"), "{n}");
+        for s in ["", ":Zone.Identifier", ":empty", ":注"] {
+            assert_eq!(
+                fs::read(stream_path(&a, s)).unwrap(),
+                fs::read(stream_path(&b, s)).unwrap(),
+                "{n}{s}"
+            );
+        }
+        assert_eq!(status(&c, n.rsplit('/').next().unwrap()).status, "Verified");
+    }
+    assert_eq!(fs::read(p.out("trailing. ")).unwrap(), b"dot");
+    for d in ["empty folder", "ü", ""] {
+        let m = fs::metadata(p.out(d)).unwrap();
+        assert_eq!(m.last_write_time() as i64, dates.modified, "{d}");
+        assert_eq!(m.creation_time() as i64, dates.created, "{d}");
+        assert!(m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0);
+    }
+    // Streams are part of the later check.
+    let id = history(&p.jobs).unwrap()[0].id().to_owned();
+    let c = Control::default();
+    recheck(&p.jobs, &id, &c).unwrap();
+    clean(&c);
+    let f = p.out("plain.txt");
+    Basic::default()
+        .apply(&File::options().access_mode(FILE_WRITE_ATTRIBUTES).open(&f).unwrap())
+        .unwrap();
+    fs::write(stream_path(&f, ":注"), b"other").unwrap();
+    let c = Control::default();
+    recheck(&p.jobs, &id, &c).unwrap();
+    assert_eq!(c.failed.load(Relaxed), 1);
+    assert_eq!(status(&c, "plain.txt").status, "Failed");
+}
+
+#[test]
+fn a_drive_that_returns_something_else_is_noticed() {
+    for size in [1, 5000, BLOCK * 3 + 9] {
+        let p = place("wrong-once");
+        p.file("f.bin", &data(size, 1));
+        let c = Control::with(Fault::WrongOnce);
+        run_saved(&p.job(Conflict::Skip), &c, &p.jobs).unwrap();
+        clean(&c);
+        let e = status(&c, "f.bin");
+        assert!(e.detail.contains("came back wrong"), "{e:?}");
+        assert_eq!(fs::read(p.out("f.bin")).unwrap(), data(size, 1));
+        assert_eq!(
+            fs::metadata(p.out("f.bin")).unwrap().modified().unwrap(),
+            fs::metadata(p.src.join("f.bin")).unwrap().modified().unwrap()
+        );
+
+        let p = place("wrong-always");
+        p.file("f.bin", &data(size, 1));
+        let c = Control::with(Fault::WrongAlways);
+        run_saved(&p.job(Conflict::Skip), &c, &p.jobs).unwrap();
+        assert_eq!(status(&c, "f.bin").status, "Failed");
+        assert!(p.found().is_empty(), "{:?}", p.found().len());
+        // It stays open, so that it can be tried again.
+        assert_eq!(pending(&p.jobs).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn one_bad_item_does_not_stop_the_rest() {
+    let p = place("mixed");
+    for i in 0..40 {
+        p.file(&format!("ok{i}"), &data(i * 333, i as u64));
+    }
+    let locked = p.file("locked", b"in use");
+    let _hold = File::options()
+        .write(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    let elsewhere = p.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("secret"), b"x").unwrap();
+    junction(&p.src.join("link"), &elsewhere);
+    // A folder in the way of a file, and a file in the way of a folder.
+    p.file("clash", b"file");
+    p.file("folder/inside", b"file");
+    fs::create_dir_all(p.out("clash")).unwrap();
+    fs::write(p.out("folder"), b"mine").unwrap();
+    let c = Control::default();
+    run_saved(&p.job(Conflict::Both), &c, &p.jobs).unwrap();
+    assert_eq!(c.complete.load(Relaxed), 40);
+    assert_eq!(c.failed.load(Relaxed), 4);
+    assert_eq!(c.count.load(Relaxed), 44);
+    assert!(status(&c, "locked").detail.contains("Another program"));
+    assert!(status(&c, "link").detail.contains("link"));
+    assert_eq!(fs::read(p.out("folder")).unwrap(), b"mine");
+    assert!(!fs::exists(p.out("link")).unwrap());
+    p.no_leftovers();
+}
+fn junction(link: &Path, to: &Path) {
+    let ok = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J", &shown(link), &shown(to)])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+}
+
+#[test]
+fn a_swapped_folder_sends_nothing_elsewhere() {
+    let p = place("swap");
+    let small = p.file("a/f", b"private");
+    let large = p.file("a/l", &data(BLOCK + 1, 2));
+    let elsewhere = p.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    junction(&p.dst.join("a"), &elsewhere);
+    let job = p.job(Conflict::Skip);
+    let c = Control::default();
+    let ctx = Ctx::new(&job, &c, None, p.dst.clone(), "kept".into()).unwrap();
+    let item = |src: PathBuf, len| Item {
+        rel: Path::new("a").join(src.file_name().unwrap()),
+        src,
+        len,
+        approved: None,
+        proof: None,
+    };
+    dispatch(&ctx, &[(0, item(small, 7)), (1, item(large, BLOCK as u64 + 1))]).unwrap();
+    assert_eq!(c.failed.load(Relaxed), 2);
+    assert!(status(&c, "f").detail.contains("redirected"));
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    // The chosen folder can't be renamed while it is in use.
+    let guard = guard_dir(&p.dst).unwrap();
+    assert!(fs::rename(&p.dst, p.root.join("other")).is_err());
+    drop(guard);
+}
+
+#[test]
+fn existing_files_are_skipped_numbered_or_asked_about() {
+    let p = place("exists");
+    for i in 0..3 {
+        p.file(&format!("f{i}.txt"), &data(50, i));
+    }
+    p.file("big.bin", &data(BLOCK + 9, 9));
+    fs::create_dir(p.dst.join("src")).unwrap();
+    fs::write(p.out("f0.txt"), b"mine").unwrap();
+    fs::write(p.out("big.bin"), b"mine too").unwrap();
+    let c = Control::default();
+    run_saved(&p.job(Conflict::Skip), &c, &p.jobs).unwrap();
+    assert_eq!((c.complete.load(Relaxed), c.skipped.load(Relaxed)), (2, 2));
+    assert_eq!(c.total.load(Relaxed), 100);
+    let c = Control::default();
+    run_saved(&p.job(Conflict::Both), &c, &p.jobs).unwrap();
+    clean(&c);
+    assert_eq!(fs::read(p.out("f0.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(p.out("f0 (2).txt")).unwrap(), data(50, 0));
+    assert_eq!(fs::read(p.out("big (2).bin")).unwrap(), data(BLOCK + 9, 9));
+    // Asking shows exactly the files in question. Stopping changes nothing.
+    let before = p.found();
+    let c = Control::default();
+    let seen = Mutex::new(0);
+    let r = run_interactive(&p.job(Conflict::Ask), &c, &p.jobs, &|rows| {
+        *seen.lock().unwrap() = rows.len();
+        Ok(Conflict::Ask)
+    });
+    assert_eq!(r.unwrap_err().to_string(), "Stopped");
+    assert_eq!(*seen.lock().unwrap(), 4);
+    assert_eq!(p.found(), before);
+    // Skipping only copies what is missing.
+    p.file("new.txt", b"new");
+    let c = Control::default();
+    run_interactive(&p.job(Conflict::Ask), &c, &p.jobs, &|_| Ok(Conflict::Skip)).unwrap();
+    assert_eq!((c.complete.load(Relaxed), c.skipped.load(Relaxed)), (1, 4));
+}
+
+#[test]
+fn a_copy_beside_the_original_gets_a_number() {
+    let p = place("beside");
+    p.file("f.txt", b"1");
+    let mut job = p.job(Conflict::Ask);
+    job.destination = p.root.clone();
+    let c = Control::default();
+    run_saved(&job, &c, &p.jobs).unwrap();
+    clean(&c);
+    assert_eq!(fs::read(p.root.join("src (2)/f.txt")).unwrap(), b"1");
+    job.sources = vec![p.src.join("f.txt")];
+    job.destination = p.src.clone();
+    for n in 2..4 {
+        run_saved(&job, &Control::default(), &p.jobs).unwrap();
+        assert_eq!(fs::read(p.src.join(format!("f ({n}).txt"))).unwrap(), b"1");
+    }
+    // Into itself, twice the same, and nothing chosen.
+    job.sources = vec![p.src.clone()];
+    job.destination = p.src.clone();
+    assert!(run(&job, &Control::default()).is_err());
+    job.destination = p.dst.clone();
+    job.sources = vec![p.src.clone(), p.src.join("f.txt")];
+    assert!(run(&job, &Control::default()).is_err());
+    assert!(p.found().is_empty());
+}
+
+/// Stops a transfer in the middle of its large file.
+fn interrupted(p: &Place, at: u64) {
+    let c = Control::default();
+    let job = p.job(Conflict::Skip);
+    thread::scope(|s| {
+        let t = s.spawn(|| run_saved(&job, &c, &p.jobs));
+        while c.bytes.load(Relaxed) < at && !t.is_finished() {
+            thread::yield_now();
+        }
+        c.set_paused(true);
+        c.stop();
+        assert_eq!(t.join().unwrap().unwrap_err().to_string(), "Stopped");
+    });
+}
+#[test]
+fn an_interrupted_large_file_goes_on_and_heals() {
+    let p = place("resume");
+    let bytes = data(BLOCK * 60 + 123, 3);
+    p.file("large.bin", &bytes);
+    p.file("small.bin", b"small");
+    interrupted(&p, BLOCK as u64 * 20);
+    let part = p.found();
+    assert_eq!(part.len(), 1);
+    assert!(part[0].0.ends_with("-partial"));
+    // What a power cut can leave behind: blocks that were never written.
+    let file = File::options()
+        .write(true)
+        .open(p.dst.join(&part[0].0))
+        .unwrap();
+    file.seek_write(&[0; 5000], 4096 * 3).unwrap();
+    file.seek_write(&[7; 100], BLOCK as u64 * 5 + 9).unwrap();
+    drop(file);
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    let c = Control::default();
+    resume(&p.jobs, &id, &c).unwrap();
+    clean(&c);
+    assert!(c.reused.load(Relaxed) >= BLOCK as u64 * 10);
+    assert_eq!(fs::read(p.out("large.bin")).unwrap(), bytes);
+    assert_eq!(fs::read(p.out("small.bin")).unwrap(), b"small");
+    p.no_leftovers();
+    assert!(pending(&p.jobs).unwrap().is_empty());
+}
+#[test]
+fn a_forgotten_transfer_leaves_only_whole_files() {
+    let p = place("forget");
+    p.file("large.bin", &data(BLOCK * 60, 3));
+    interrupted(&p, BLOCK as u64 * 10);
+    assert_eq!(p.found().len(), 1);
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    forget(&p.jobs, &id).unwrap();
+    assert!(p.found().is_empty());
+    assert!(pending(&p.jobs).unwrap().is_empty());
+    assert!(forget(&p.jobs, "../x.job").is_err());
+}
+
+#[test]
+fn any_part_of_the_record_is_enough_to_go_on() {
+    // A finished transfer, its record cut at every kind of place.
+    let p = place("torn");
+    for i in 0..30 {
+        p.file(&format!("f{i}"), &data(100 + i, i as u64));
+    }
+    run_saved(&p.job(Conflict::Both), &Control::default(), &p.jobs).unwrap();
+    let path = p.jobs.join(history(&p.jobs).unwrap()[0].id());
+    let whole = fs::read(&path).unwrap();
+    let lines = whole
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .map(|(i, _)| i + 1)
+        .collect::<Vec<_>>();
+    // Head, items, folders and "planned" come first.
+    let planned = lines[3];
+    let before = p.found();
+    let id = path.file_name().unwrap().to_str().unwrap().to_owned();
+    for (n, cut) in [planned, planned + 1, lines[10], lines[10] + 40, lines[33], whole.len() - 1]
+        .into_iter()
+        .enumerate()
+    {
+        let mut torn = whole[..cut].to_vec();
+        // Windows can leave zeros where the last lines should be.
+        torn.extend(vec![0; n * 700]);
+        fs::write(&path, &torn).unwrap();
+        let c = Control::default();
+        resume(&p.jobs, &id, &c).unwrap();
+        clean(&c);
+        assert_eq!(c.complete.load(Relaxed), 30);
+        assert_eq!(p.found(), before, "cut at {cut}");
+        assert!(pending(&p.jobs).unwrap().is_empty());
+    }
+    // Cut inside the plan: nothing had been copied yet.
+    fs::write(&path, &whole[..lines[1]]).unwrap();
+    assert!(resume(&p.jobs, &id, &Control::default()).is_err());
+    assert!(matches!(&pending(&p.jobs).unwrap()[..], [Pending::Unavailable { .. }]));
+}
+#[test]
+fn resuming_respects_what_happened_meanwhile() {
+    let p = place("meanwhile");
+    for i in 0..6 {
+        p.file(&format!("f{i}"), &data(100, i as u64));
+    }
+    run_saved(&p.job(Conflict::Skip), &Control::default(), &p.jobs).unwrap();
+    let path = p.jobs.join(history(&p.jobs).unwrap()[0].id());
+    let whole = fs::read(&path).unwrap();
+    fs::write(&path, &whole[..whole.len() - 1]).unwrap();
+    let id = path.file_name().unwrap().to_str().unwrap().to_owned();
+    fs::write(p.out("f1"), b"edited by its owner").unwrap();
+    fs::rename(p.out("f2"), p.out("gone")).unwrap();
+    let c = Control::default();
+    resume(&p.jobs, &id, &c).unwrap();
+    clean(&c);
+    assert_eq!(fs::read(p.out("f1")).unwrap(), b"edited by its owner");
+    assert_eq!(status(&c, "f1").status, "Skipped");
+    assert_eq!(fs::read(p.out("f2")).unwrap(), data(100, 2));
+    // A later check tells what isn't the same any more.
+    let c = Control::default();
+    recheck(&p.jobs, &id, &c).unwrap();
+    assert_eq!(c.failed.load(Relaxed), 1);
+    // The confirmed record is bound to what was shown.
+    assert!(reviewed_action(&p.jobs, &id, "0", RecoveryAction::Recheck, &c).is_err());
+}
+
+#[test]
+fn records_cannot_point_outside() {
+    let p = place("evil");
+    p.file("f", b"1");
+    run_saved(&p.job(Conflict::Skip), &Control::default(), &p.jobs).unwrap();
+    let path = p.jobs.join(history(&p.jobs).unwrap()[0].id());
+    let text = fs::read_to_string(&path).unwrap();
+    for bad in [r"..\\f", r"C:\\f", r"\\f"] {
+        let edited = text
+            .lines()
+            .take(4)
+            .map(|l| {
+                let body = l.rsplit_once('\t').unwrap().0.replace(r#""rel":"src\\f""#, &format!(r#""rel":"{bad}""#));
+                format!("{body}\t{}\n", blake3::hash(body.as_bytes()).to_hex())
+            })
+            .collect::<String>();
+        assert!(edited.contains(bad));
+        fs::write(&path, edited).unwrap();
+        let id = path.file_name().unwrap().to_str().unwrap();
+        let e = resume(&p.jobs, id, &Control::default()).unwrap_err();
+        assert!(e.to_string().contains("outside"), "{e}");
+    }
+}
+
+#[test]
+fn pausing_holds_everything_and_stopping_leaves_no_half_files() {
+    let p = place("pause");
+    for i in 0..300 {
+        p.file(&format!("f{i}"), &data(30_000, i as u64));
+    }
+    let c = Control::default();
+    let job = p.job(Conflict::Skip);
+    thread::scope(|s| {
+        let t = s.spawn(|| run_saved(&job, &c, &p.jobs));
+        while c.bytes.load(Relaxed) == 0 {
+            thread::yield_now();
+        }
+        c.set_paused(true);
+        thread::sleep(Duration::from_millis(300));
+        let at = c.bytes.load(Relaxed) + c.checked.load(Relaxed);
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(at, c.bytes.load(Relaxed) + c.checked.load(Relaxed));
+        c.stop();
+        assert!(t.join().unwrap().is_err());
+    });
+    p.no_leftovers();
+    for (name, bytes) in p.found() {
+        assert_eq!(bytes, fs::read(p.root.join(name)).unwrap());
+    }
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    let c = Control::default();
+    resume(&p.jobs, &id, &c).unwrap();
+    clean(&c);
+    assert_eq!(p.found().len(), 300);
+}
+
+#[test]
+fn eight_at_once_make_one_file() {
+    let p = place("race");
+    p.file("f", b"abc");
+    let job = p.job(Conflict::Skip);
+    let sum = thread::scope(|s| {
+        let runs = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    let c = Control::default();
+                    run(&job, &c).unwrap();
+                    c.complete.load(Relaxed)
+                })
+            })
+            .collect::<Vec<_>>();
+        runs.into_iter().map(|r| r.join().unwrap()).sum::<usize>()
+    });
+    assert_eq!(sum, 1);
+    assert_eq!(p.found(), vec![(r"src\f".to_owned(), b"abc".to_vec())]);
+}
+
+#[test]
+fn testing_only_reads() {
+    let p = place("test");
+    p.file("a", b"abc");
+    p.file("b", &data(BLOCK * 3 + 1, 8));
+    let mut job = p.job(Conflict::Skip);
+    job.mode = Mode::Test;
+    let c = Control::default();
+    run(&job, &c).unwrap();
+    assert_eq!(status(&c, "a").hash, blake3::hash(b"abc").to_hex().as_str());
+    assert_eq!(status(&c, "b").status, "Hashed");
+    job.sources = vec![p.src.join("a")];
+    job.expected = "0".repeat(64);
+    let c = Control::default();
+    run(&job, &c).unwrap();
+    assert!(status(&c, "a").detail.contains("doesn't match"));
+    assert!(p.found().is_empty());
+}
+
+#[test]
+fn small_helpers() {
+    let name = |s: &str| fold(s.encode_utf16());
+    assert_eq!(name("Datei"), name("dATEI"));
+    assert_ne!(name("straße"), name("STRASSE"));
+    assert!(below(Path::new(r"C:\a\B"), Path::new(r"c:\A")));
+    assert!(!below(Path::new(r"C:\ab"), Path::new(r"C:\a")));
+    assert_eq!(shown(Path::new(r"\\?\C:\x")), r"C:\x");
+    assert_eq!(shown(Path::new(r"\\?\UNC\s\x")), r"\\s\x");
+    let long = "字".repeat(80);
+    assert!(unique(Path::new(&long), "partial").to_string_lossy().len() <= 255);
+}
+
+// From here on files are moved or replaced: test PC only.
+
+#[test]
+#[ignore = "test PC"]
+fn replaced_files_keep_their_names_in_one_folder() {
+    let p = place("replace");
+    p.file("sub/a.txt", b"new a");
+    p.file("big.bin", &data(BLOCK + 3, 1));
+    fs::create_dir_all(p.out("sub")).unwrap();
+    fs::write(p.out("sub/a.txt"), b"old a").unwrap();
+    fs::write(p.out("big.bin"), b"old big").unwrap();
+    // The question is answered, but one of the files changed after it.
+    let c = Control::default();
+    run_interactive(&p.job(Conflict::Ask), &c, &p.jobs, &|_| {
+        fs::write(p.out("big.bin"), b"changed in the meantime").unwrap();
+        Ok(Conflict::Replace)
+    })
+    .unwrap();
+    assert_eq!(fs::read(p.out("sub/a.txt")).unwrap(), b"new a");
+    assert_eq!(fs::read(p.out("big.bin")).unwrap(), b"changed in the meantime");
+    assert!(status(&c, "big.bin").detail.contains("after the question"));
+    let kept = p
+        .found()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("Replaced files"))
+        .collect::<Vec<_>>();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].0.ends_with(r"src\sub\a.txt"));
+    assert_eq!(kept[0].1, b"old a");
+    p.no_leftovers();
+    // Only older files are replaced.
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    File::options()
+        .write(true)
+        .open(p.out("big.bin"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let c = Control::default();
+    run_saved(&p.job(Conflict::Newer), &c, &p.jobs).unwrap();
+    assert_eq!((c.complete.load(Relaxed), c.skipped.load(Relaxed)), (1, 1));
+    assert_eq!(fs::read(p.out("big.bin")).unwrap(), data(BLOCK + 3, 1));
+}
+#[test]
+#[ignore = "test PC"]
+fn a_replacement_cut_in_the_middle_loses_nothing() {
+    for size in [10, BLOCK + 10] {
+        let p = place("between");
+        p.file("f", &data(size, 1));
+        fs::create_dir(p.dst.join("src")).unwrap();
+        fs::write(p.out("f"), b"old").unwrap();
+        let c = Control::with(Fault::BetweenRenames);
+        run_interactive(&p.job(Conflict::Ask), &c, &p.jobs, &|_| Ok(Conflict::Replace)).unwrap();
+        assert_eq!(c.failed.load(Relaxed), 1);
+        assert!(p.found().iter().any(|(n, b)| n.starts_with("Replaced") && b == b"old"));
+        let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+        let c = Control::default();
+        resume(&p.jobs, &id, &c).unwrap();
+        clean(&c);
+        assert_eq!(fs::read(p.out("f")).unwrap(), data(size, 1));
+        assert!(p.found().iter().any(|(n, b)| n.starts_with("Replaced") && b == b"old"));
+        p.no_leftovers();
+    }
+}
+fn move_job(p: &Place, originals: Originals) -> Job {
+    let mut job = p.job(Conflict::Skip);
+    job.mode = Mode::Move;
+    job.originals = originals;
+    job
+}
+#[test]
+#[ignore = "test PC"]
+fn a_move_on_one_drive_is_a_rename() {
+    let p = place("rename");
+    p.file("a/f", b"1");
+    p.file("b", &data(BLOCK * 2, 1));
+    let id = Identity::of(&File::open(p.src.join("b")).unwrap()).unwrap();
+    let c = Control::default();
+    run_saved(&move_job(&p, Originals::Bin), &c, &p.jobs).unwrap();
+    clean(&c);
+    assert!(!p.src.exists());
+    assert_eq!(Identity::of(&File::open(p.out("b")).unwrap()).unwrap(), id);
+    // Into a folder that is there already: file by file.
+    p.file("a/f", b"second");
+    p.file("a/g", b"g");
+    let c = Control::default();
+    run_saved(&move_job(&p, Originals::Bin), &c, &p.jobs).unwrap();
+    assert_eq!((c.complete.load(Relaxed), c.skipped.load(Relaxed)), (1, 1));
+    assert_eq!(fs::read(p.out("a/f")).unwrap(), b"1");
+    assert_eq!(fs::read(p.src.join("a/f")).unwrap(), b"second");
+    assert!(!p.src.join("a/g").exists());
+}
+/// Needs a second drive in HIKYAKU_OTHER.
+fn other(name: &str) -> Place {
+    let mut p = place(name);
+    let base = PathBuf::from(std::env::var_os("HIKYAKU_OTHER").expect("a second drive"));
+    let dst = base.join(p.root.file_name().unwrap());
+    fs::create_dir_all(&dst).unwrap();
+    p.dst = dst.canonicalize().unwrap();
+    p
+}
+#[test]
+#[ignore = "test PC"]
+fn originals_go_only_when_their_copies_are_proven() {
+    for how in [Originals::Bin, Originals::Delete, Originals::Keep] {
+        let p = other("move");
+        for i in 0..20 {
+            p.file(&format!("d{}/f{i}", i % 3), &data(i * 1000, i as u64));
+        }
+        p.file("big", &data(BLOCK * 3, 1));
+        let c = Control::default();
+        run_saved(&move_job(&p, how), &c, &p.jobs).unwrap();
+        clean(&c);
+        let f = c.farewell.lock().unwrap().clone().unwrap();
+        assert_eq!(p.found().len(), 21);
+        if how == Originals::Keep {
+            assert_eq!((f.gone, f.kept), (0, 21));
+            assert!(p.src.join("big").exists());
+        } else {
+            assert_eq!((f.gone, f.kept), (21, 0), "{f:?}");
+            assert!(!p.src.exists());
+            assert_eq!(status(&c, "big").status, "Moved");
+        }
+        assert!(pending(&p.jobs).unwrap().is_empty());
+    }
+    // A copy that can't be proven keeps its original.
+    let p = other("move-bad");
+    p.file("f", b"only one");
+    let c = Control::with(Fault::WrongAlways);
+    run_saved(&move_job(&p, Originals::Delete), &c, &p.jobs).unwrap();
+    assert_eq!(c.failed.load(Relaxed), 1);
+    assert_eq!(fs::read(p.src.join("f")).unwrap(), b"only one");
+    assert!(p.found().is_empty());
+}
+#[test]
+#[ignore = "test PC"]
+fn a_move_cut_before_its_end_finishes_later() {
+    let p = other("move-later");
+    for i in 0..10 {
+        p.file(&format!("f{i}"), &data(500, i as u64));
+    }
+    // Copied and recorded, but the originals are still there.
+    run_saved(&move_job(&p, Originals::Keep), &Control::default(), &p.jobs).unwrap();
+    let path = p.jobs.join(history(&p.jobs).unwrap()[0].id());
+    let whole = fs::read(&path).unwrap();
+    let text = String::from_utf8(whole).unwrap();
+    let edited = text
+        .lines()
+        .filter(|l| !l.starts_with("\"Closed\""))
+        .map(|l| {
+            let body = l.rsplit_once('\t').unwrap().0.replace("\"keep\"", "\"delete\"");
+            format!("{body}\t{}\n", blake3::hash(body.as_bytes()).to_hex())
+        })
+        .collect::<String>();
+    fs::write(&path, edited).unwrap();
+    // One copy was damaged and one original changed since.
+    fs::write(p.out("f3"), vec![1; 500]).unwrap();
+    fs::write(p.src.join("f4"), vec![2; 500]).unwrap();
+    let id = path.file_name().unwrap().to_str().unwrap();
+    let c = Control::default();
+    resume(&p.jobs, id, &c).unwrap();
+    assert_eq!(status(&c, "f3").status, "Failed");
+    let left = (0..10)
+        .filter(|i| p.src.join(format!("f{i}")).exists())
+        .collect::<Vec<_>>();
+    assert_eq!(left, [3, 4]);
+}

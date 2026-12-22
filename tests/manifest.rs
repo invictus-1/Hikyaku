@@ -35,6 +35,7 @@ fn setup() -> (PathBuf, Job) {
         algorithm: "SHA-256".into(),
         workers: 2,
         expected: String::new(),
+        originals: Default::default(),
     };
     (root, job)
 }

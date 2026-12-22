@@ -63,7 +63,7 @@ fn relative(path: &Path, base: &Path) -> io::Result<String> {
 
 pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Duration> {
     let started = Instant::now();
-    if !matches!(job.mode, Mode::Test)
+    if !(job.mode == Mode::Test)
         || job.sources.len() != 1
         || !job.expected.is_empty()
         || !NAMES.contains(&job.algorithm.as_str())
@@ -82,26 +82,25 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
     let root = &job.sources[0];
     let _root = guard_dir(root)?;
     let base = resolve_existing(root)?;
-    let mut plan = Plan {
-        job,
-        ctrl: c,
-        items: vec![],
-        locks: vec![],
-        reserved: HashSet::new(),
-    };
+    let mut plan = Plan::new(c, PathBuf::new());
     c.phase(&base, "Looking for listed files");
     // Do not open paths supplied by a manifest, including device names, shares,
     // alternate streams and parent components. Only hash enumerated regular files.
     plan.walk(base.clone(), PathBuf::new())?;
     let mut items = Vec::with_capacity(wanted.len());
-    let mut hashes = Vec::with_capacity(wanted.len());
     let mut bytes = 0;
-    for item in plan.items {
+    if let Some(p) = plan.problems.first() {
+        return Err(issue(format!("{}. {}", shown(&p.src), p.why)));
+    }
+    for mut item in plan.items {
         c.checkpoint()?;
         if let Some(hash) = wanted.remove(&relative(&item.src, &base)?) {
             bytes += item.len;
-            items.push((hashes.len(), item));
-            hashes.push(hash);
+            item.proof = Some(Proof {
+                hash,
+                streams: vec![],
+            });
+            items.push((items.len(), item));
         }
     }
     c.total.store(bytes, Relaxed);
@@ -117,8 +116,10 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
             hash: String::new(),
         });
     }
-    items.sort_unstable_by_key(|(_, item)| std::cmp::Reverse(item.len));
-    dispatch(job, c, &items, None, Some(&hashes))?;
+    dispatch(
+        &Ctx::new(job, c, None, PathBuf::new(), String::new())?,
+        &items,
+    )?;
     if c.failed.load(Relaxed) == 0 {
         *c.export.lock().unwrap() = Some((base, job.algorithm.clone()));
     }
@@ -172,14 +173,17 @@ pub fn export_manifest(c: &Control, destination: &Path) -> io::Result<()> {
         return Err(issue("Choose a new filename for the checksum list"));
     }
     let part = unique(destination, "partial");
-    let mut out = create(&part)?;
+    let mut out = OpenOptions::new()
+        .access_mode(0xC000_0000 | DELETE)
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .create_new(true)
+        .open(&part)?;
     out.write_all(&data)
         .and_then(|_| out.sync_all())
         .and_then(|_| rename(&out, destination))
-        .map_err(|err| {
-            issue(format!(
-                "{err}. Unpublished list retained at {}",
-                part.display()
-            ))
+        .map_err(|e| {
+            let _ = remove(&out);
+            issue(explain(&e))
         })
 }

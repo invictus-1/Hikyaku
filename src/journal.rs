@@ -1,247 +1,255 @@
-//! Local append-only job records. A completed job is closed by a final record.
-//! Event lines are independently checksummed. Nothing here runs on startup.
-use super::*;
+//! The record of a transfer, for picking it up again and for checking it later.
+//!
+//! One line is added per step, each with its own checksum. After a power cut the
+//! end of the record may be missing. That is allowed: what a lost line said is
+//! found out again by looking at the files, so every readable part is useful.
+use super::{disk::*, *};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader},
-    time::{SystemTime, UNIX_EPOCH},
+    io::{BufRead, BufReader, Read, Seek},
 };
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct Snapshot {
+pub(super) const FORMAT: u32 = 3;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Head {
+    pub format: u32,
     pub job: Job,
-    pub items: Vec<Item>,
     pub root: PathBuf,
+    /// The destination drive's own number. Letters can change.
+    pub volume: u64,
+    /// The folder for replaced files.
+    pub kept: String,
 }
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub(super) struct Proof {
     pub hash: String,
     pub streams: Vec<(String, String)>,
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub(super) enum Event {
-    Partial(usize, PathBuf, u64, u32),
-    Swap(usize, PathBuf),
-    Backup(usize, PathBuf, u64, Proof),
-    // Legacy publications have no digest until a separate Checked record.
-    Published(usize, PathBuf, Option<PathBuf>),
-    MoveReady(usize, PathBuf, PathBuf, Proof),
-    CopyChecked(usize, PathBuf, Proof),
-    Finished(usize),
-    Checked(usize, Proof),
+pub(super) struct Done {
+    pub status: String,
+    /// Below the destination folder.
+    pub target: PathBuf,
+    pub size: u64,
+    pub proof: Proof,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) enum Line {
+    Head(Head),
+    Items(Vec<Item>),
+    Folders(Vec<Folder>),
+    /// The plan is complete. Nothing is written to the destination before this.
+    Planned(usize),
+    Partial(usize, PathBuf, Identity),
+    Done(usize, Done),
     Closed,
 }
 #[derive(Default)]
 pub(super) struct State {
-    pub partial: Option<(PathBuf, u64, u32)>,
-    pub previous: Option<PathBuf>,
-    pub previous_proof: Option<(u64, Proof)>,
-    pub published: Option<(PathBuf, Option<PathBuf>)>,
-    pub done: bool,
-    pub proof: Option<Proof>,
+    pub partial: Option<(PathBuf, Identity)>,
+    pub done: Option<Done>,
 }
 pub(super) struct Journal {
-    pub writer: Mutex<File>,
-    loaded_revision: Option<blake3::Hash>,
+    writer: Mutex<Writer>,
     pub states: HashMap<usize, State>,
 }
-fn encode<T: Serialize>(obj: &T) -> io::Result<Vec<u8>> {
-    let mut b = serde_json::to_vec(obj)?;
-    let checksum = blake3::hash(&b);
+struct Writer {
+    file: File,
+    /// How much of it is whole lines.
+    good: u64,
+}
+pub(super) struct Saved {
+    pub head: Head,
+    pub items: Vec<Item>,
+    pub folders: Vec<Folder>,
+    pub states: HashMap<usize, State>,
+    pub closed: bool,
+    revision: blake3::Hash,
+    good: u64,
+}
+
+fn encode(line: &Line) -> io::Result<Vec<u8>> {
+    let mut b = serde_json::to_vec(line)?;
+    let sum = blake3::hash(&b);
     b.push(b'\t');
-    b.extend(checksum.to_hex().as_bytes());
+    b.extend(sum.to_hex().as_bytes());
     b.push(b'\n');
     Ok(b)
 }
-fn decode<T: serde::de::DeserializeOwned>(line: &[u8]) -> io::Result<T> {
-    let Some(split) = line.iter().rposition(|&b| b == b'\t') else {
-        return Err(issue("Incomplete recovery record"));
-    };
-    let (body, tail) = line.split_at(split);
-    if blake3::hash(body).to_hex().as_bytes() != &tail[1..] {
-        return Err(issue("Recovery record checksum failed"));
+fn decode(line: &[u8]) -> Option<Line> {
+    let line = line.strip_suffix(b"\n")?;
+    let split = line.iter().rposition(|&b| b == b'\t')?;
+    let (body, sum) = line.split_at(split);
+    if blake3::hash(body).to_hex().as_bytes() != &sum[1..] {
+        return None;
     }
-    Ok(serde_json::from_slice(body)?)
+    serde_json::from_slice(body).ok()
 }
 impl Journal {
-    pub fn start(dir: &Path, job: &Job, items: &[Item], root: &Path) -> io::Result<Self> {
+    pub fn start(dir: &Path, head: Head, items: &[Item], folders: &[Folder]) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = dir.join(format!("{stamp}-{}.job", std::process::id()));
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .share_mode(FILE_SHARE_READ)
-            .open(path)?;
-        file.write_all(&encode(&Snapshot {
-            job: job.clone(),
-            items: items.to_vec(),
-            root: root.into(),
-        })?)?;
-        file.sync_all()?;
-        Ok(Self {
-            writer: Mutex::new(file),
+            .open(dir.join(format!("{stamp}-{}.job", std::process::id())))?;
+        let journal = Self {
+            writer: Mutex::new(Writer { file, good: 0 }),
             states: HashMap::new(),
-            loaded_revision: None,
-        })
+        };
+        journal.record(&Line::Head(head), false)?;
+        for part in items.chunks(1000) {
+            journal.record(&Line::Items(part.to_vec()), false)?;
+        }
+        for part in folders.chunks(1000) {
+            journal.record(&Line::Folders(part.to_vec()), false)?;
+        }
+        journal.record(&Line::Planned(items.len()), true)?;
+        Ok(journal)
     }
-    pub fn record(&self, event: Event, durable: bool) -> io::Result<()> {
-        let bytes = encode(&event)?;
-        let mut file = self.writer.lock().unwrap();
-        file.write_all(&bytes)?;
+    pub fn record(&self, line: &Line, durable: bool) -> io::Result<()> {
+        let bytes = encode(line)?;
+        let mut w = self.writer.lock().unwrap();
+        if let Err(e) = w.file.write_all(&bytes) {
+            // Half a line would hide everything after it.
+            let good = w.good;
+            let _ = w.file.set_len(good);
+            let _ = w.file.seek(io::SeekFrom::Start(good));
+            return Err(e);
+        }
+        w.good += bytes.len() as u64;
         if durable {
-            file.sync_all()?;
+            w.file.sync_all()?;
         }
         Ok(())
     }
-    fn check_revision(&self, expected: Option<&str>) -> io::Result<()> {
-        if let Some(revision) = expected
-            && !self
-                .loaded_revision
-                .is_some_and(|hash| hash.to_hex().as_str() == revision)
-        {
-            return Err(issue(
-                "Transfer record changed. Reopen Recovery and review it again.",
-            ));
-        }
-        Ok(())
+    pub fn sync(&self) -> io::Result<()> {
+        self.writer.lock().unwrap().file.sync_all()
     }
-    pub fn open(path: &Path) -> io::Result<(Self, Snapshot)> {
-        Self::load(path, true, false)
-    }
-    fn load(path: &Path, writable: bool, completed: bool) -> io::Result<(Self, Snapshot)> {
-        let file = OpenOptions::new()
+    /// Opens a record to go on with it. A torn end is cut off first.
+    fn reopen(path: &Path, revision: Option<&str>) -> io::Result<(Self, Saved)> {
+        let mut file = OpenOptions::new()
             .read(true)
-            .append(writable)
+            .write(true)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         plain(&file.metadata()?)?;
-        Self::read_file(file, completed)
-    }
-    fn read_file(file: File, completed: bool) -> io::Result<(Self, Snapshot)> {
-        let mut reader = BufReader::new(&file);
-        let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line)?;
-        // Bind desktop approval to the exact bytes that produced the row.
-        // This includes the events, even when the transfer plan is unchanged.
-        let mut digest = blake3::Hasher::new();
-        digest.update(&line);
-        let snapshot: Snapshot = decode(
-            line.strip_suffix(b"\n")
-                .ok_or_else(|| issue("Missing transfer plan"))?,
-        )?;
-        let mut states = HashMap::<usize, State>::new();
-        let mut closed = false;
-        loop {
-            line.clear();
-            if reader.read_until(b'\n', &mut line)? == 0 {
-                break;
-            }
-            digest.update(&line);
-            let record = decode::<Event>(line.strip_suffix(b"\n").ok_or_else(|| {
-                issue("Interrupted journal write. Inspect files before retrying.")
-            })?)?;
-            if closed {
-                return Err(issue("Unexpected records after job completion"));
-            }
-            match record {
-                Event::Partial(i, p, id, volume) => {
-                    states.entry(i).or_default().partial = Some((p, id, volume))
-                }
-                Event::Swap(i, p) => {
-                    let state = states.entry(i).or_default();
-                    state.previous = Some(p);
-                    state.previous_proof = None;
-                }
-                Event::Backup(i, p, len, proof) => {
-                    let state = states.entry(i).or_default();
-                    state.previous = Some(p);
-                    state.previous_proof = Some((len, proof));
-                }
-                Event::Published(i, dst, old) => {
-                    states.entry(i).or_default().published = Some((dst, old))
-                }
-                Event::MoveReady(i, dst, retained, proof) => {
-                    let state = states.entry(i).or_default();
-                    state.published = Some((dst, Some(retained)));
-                    state.proof = Some(proof);
-                }
-                Event::CopyChecked(i, dst, proof) => {
-                    let state = states.entry(i).or_default();
-                    state.published = Some((dst, None));
-                    state.proof = Some(proof);
-                    state.done = true;
-                }
-                Event::Finished(i) => states.entry(i).or_default().done = true,
-                Event::Checked(i, proof) => {
-                    let state = states.entry(i).or_default();
-                    state.done = true;
-                    state.proof = Some(proof);
-                }
-                Event::Closed => closed = true,
-            }
+        let mut saved = read(&mut file)?;
+        saved.check(revision)?;
+        if saved.closed {
+            return Err(issue("This transfer is already finished"));
         }
-        if completed != closed {
-            return Err(issue(if closed {
-                "Job already completed"
-            } else {
-                "Job is incomplete"
-            }));
-        }
-        if states.keys().any(|i| *i >= snapshot.items.len())
-            || (closed
-                && (states.len() != snapshot.items.len() || states.values().any(|s| !s.done)))
-        {
-            return Err(issue("Incomplete or invalid file records"));
-        }
-        // Older Swap events save a path but no proof of the bytes at that path.
-        // Refuse the entire unfinished batch during both listing and replay,
-        // before any unrelated worker or journal finalization can run.
-        if !closed {
-            for (i, item) in snapshot.items.iter().enumerate() {
-                let state = states.get(&i);
-                if state.is_some_and(|s| s.done) {
-                    continue;
-                }
-                if let Some(s) = state
-                    && let Some(path) = &s.previous
-                    && s.previous_proof.is_none()
-                {
-                    return Err(issue(format!(
-                        "No saved checksum for the previous version. Keep all files and inspect {} before starting a new transfer.",
-                        path.display()
-                    )));
-                }
-                // Completed publications are rechecked from their proofs. A
-                // verified backup can still be restored without copying a source.
-                if state.is_some_and(|s| s.published.is_some() || s.previous_proof.is_some()) {
-                    continue;
-                }
-                if item.source_version.is_none()
-                    && (matches!(snapshot.job.mode, Mode::Move) || item.approved.is_some())
-                {
-                    return Err(issue(format!(
-                        "No saved source identity. Review {} and start a new transfer to an empty folder.",
-                        item.src.display()
-                    )));
-                }
-            }
-        }
-        drop(reader);
+        file.set_len(saved.good)?;
+        file.seek(io::SeekFrom::Start(saved.good))?;
         Ok((
             Self {
-                writer: Mutex::new(file),
-                states,
-                loaded_revision: Some(digest.finalize()),
+                writer: Mutex::new(Writer {
+                    file,
+                    good: saved.good,
+                }),
+                states: std::mem::take(&mut saved.states),
             },
-            snapshot,
+            saved,
         ))
     }
 }
+impl Saved {
+    /// Ties what was confirmed in the window to exactly this record.
+    fn check(&self, revision: Option<&str>) -> io::Result<()> {
+        if revision.is_some_and(|r| self.revision.to_hex().as_str() != r) {
+            return Err(issue(
+                "The record changed in the meantime. Open Recovery again and look at it once more.",
+            ));
+        }
+        Ok(())
+    }
+}
+fn read(file: &mut File) -> io::Result<Saved> {
+    file.rewind()?;
+    let mut reader = BufReader::with_capacity(1 << 20, file);
+    let mut line = vec![];
+    let mut digest = blake3::Hasher::new();
+    let mut good = 0;
+    let mut head = None;
+    let mut items: Vec<Item> = vec![];
+    let mut folders = vec![];
+    let mut planned = false;
+    let mut closed = false;
+    let mut states = HashMap::<usize, State>::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let Some(record) = decode(&line) else {
+            if head.is_none() && line.starts_with(b"{\"job\"") {
+                return Err(issue("Written by an older preview of Hikyaku"));
+            }
+            break;
+        };
+        digest.update(&line);
+        good += line.len() as u64;
+        match record {
+            Line::Head(h) if head.is_none() && h.format == FORMAT => head = Some(h),
+            Line::Head(_) => return Err(issue("Written by another version of Hikyaku")),
+            Line::Items(part) if !planned => items.extend(part),
+            Line::Folders(part) if !planned => folders.extend(part),
+            Line::Planned(n) => planned = n == items.len(),
+            Line::Partial(i, path, id) if i < items.len() => {
+                states.entry(i).or_default().partial = Some((path, id));
+            }
+            Line::Done(i, done) if i < items.len() => {
+                states.entry(i).or_default().done = Some(done);
+            }
+            Line::Closed => {
+                closed = true;
+                break;
+            }
+            _ => return Err(issue("This record contradicts itself")),
+        }
+    }
+    let head = head.ok_or_else(|| issue("This record can't be read"))?;
+    if !planned {
+        return Err(issue(
+            "Interrupted before anything was copied. Start this transfer again",
+        ));
+    }
+    let safe = |p: &Path| {
+        p.components().next().is_some()
+            && p.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+    };
+    let ways = std::path::Path::new(&head.kept);
+    if !head.root.is_absolute()
+        || !safe(ways)
+        || ways.components().count() != 1
+        || !NAMES.contains(&head.job.algorithm.as_str()) && head.job.algorithm != "Off"
+        || matches!(head.job.mode, Mode::Test)
+        || items.iter().any(|i| !i.src.is_absolute() || !safe(&i.rel))
+        || folders.iter().any(|f| !f.src.is_absolute() || !safe(&f.rel))
+        || states
+            .values()
+            .any(|s| s.done.as_ref().is_some_and(|d| !safe(&d.target)))
+    {
+        return Err(issue("This record names places outside its folder"));
+    }
+    Ok(Saved {
+        head,
+        items,
+        folders,
+        states,
+        closed,
+        revision: digest.finalize(),
+        good,
+    })
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Pending {
@@ -251,8 +259,10 @@ pub enum Pending {
         job: Job,
         files: usize,
         completed: usize,
-        recheck: bool,
-        inspectable: bool,
+        /// Finished. An unfinished one can be resumed.
+        closed: bool,
+        /// Files with a checksum to compare with.
+        checkable: usize,
     },
     Unavailable {
         id: String,
@@ -270,14 +280,17 @@ pub struct HistoryPage {
     pub jobs: Vec<Pending>,
     pub older: Option<String>,
 }
+/// Unfinished transfers.
 pub fn pending(dir: &Path) -> io::Result<Vec<Pending>> {
-    Ok(list(dir, 0, None)?.jobs)
+    let mut jobs = list(dir, 0, None)?.jobs;
+    jobs.retain(|j| !matches!(j, Pending::Ready { closed: true, .. }));
+    Ok(jobs)
 }
 pub fn history(dir: &Path) -> io::Result<Vec<Pending>> {
     Ok(history_page(dir, None)?.jobs)
 }
-/// The first page includes all unfinished records. Later requests add
-/// completed jobs strictly older than the last displayed journal name.
+/// The first page holds everything unfinished. Later ones add finished transfers
+/// older than the last one shown.
 pub fn history_page(dir: &Path, before: Option<&str>) -> io::Result<HistoryPage> {
     if let Some(id) = before {
         validate_id(id)?;
@@ -291,8 +304,14 @@ fn is_closed(file: &mut File, end: &[u8]) -> io::Result<bool> {
     let mut tail = vec![0; end.len()];
     file.seek(io::SeekFrom::End(-(tail.len() as i64)))?;
     file.read_exact(&mut tail)?;
-    file.rewind()?;
     Ok(tail == end)
+}
+fn checkable(saved: &Saved) -> usize {
+    saved
+        .states
+        .values()
+        .filter(|s| s.done.as_ref().is_some_and(|d| !d.proof.hash.is_empty()))
+        .count()
 }
 fn list(dir: &Path, recent: usize, before: Option<&str>) -> io::Result<HistoryPage> {
     let mut page = HistoryPage {
@@ -302,104 +321,89 @@ fn list(dir: &Path, recent: usize, before: Option<&str>) -> io::Result<HistoryPa
     if !dir.try_exists()? {
         return Ok(page);
     }
-    let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+    let mut names = vec![];
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|s| s == "job")
+            && let Some(name) = path.file_name()
+        {
+            names.push((name.to_string_lossy().to_string(), path));
+        }
+    }
+    names.sort_unstable();
+    let end = encode(&Line::Closed)?;
     let mut shown = 0;
     let mut last = None;
-    let end = encode(&Event::Closed)?;
-    for de in entries {
-        let path = de.path();
-        if path.extension().is_none_or(|s| s != "job") {
-            continue;
-        }
-        let id = de.file_name().to_string_lossy().to_string();
+    for (id, path) in names.into_iter().rev() {
         if before.is_some_and(|limit| id.as_str() >= limit) {
             continue;
         }
-        let unavailable = |err: io::Error| Pending::Unavailable {
-            id: id.clone(),
-            problem: err.to_string(),
-        };
-        // Never let one locked, invalid or unreadable journal hide the others.
-        // Use one handle for both the tail check and the validated record.
-        let probe = (|| -> io::Result<_> {
+        // One unreadable record must not hide the others.
+        let result = (|| {
             validate_id(&id)?;
             let mut file = open(&path, false)?;
-            let closed = is_closed(&mut file, &end)?;
-            Ok((file, closed))
-        })();
-        let (file, closed) = match probe {
-            Ok(result) => result,
-            Err(err) => {
-                if before.is_none() {
-                    page.jobs.push(unavailable(err));
+            if is_closed(&mut file, &end)? {
+                if shown >= recent {
+                    return Ok(None);
                 }
-                continue;
+            } else if before.is_some() {
+                return Ok(Some(None));
             }
-        };
-        if closed && shown >= recent {
-            if page.older.is_none() {
-                page.older = last.take();
+            read(&mut file).map(|s| Some(Some(s)))
+        })();
+        match result {
+            Err(e) => {
+                if before.is_none() {
+                    page.jobs.push(Pending::Unavailable {
+                        id,
+                        problem: e.to_string(),
+                    });
+                }
             }
-            if before.is_some() {
-                break;
+            Ok(None) => {
+                if page.older.is_none() {
+                    page.older = last.take();
+                }
+                if before.is_some() {
+                    break;
+                }
             }
-            continue;
+            Ok(Some(None)) => (),
+            Ok(Some(Some(saved))) => {
+                let checkable = checkable(&saved);
+                if saved.closed {
+                    if checkable == 0 {
+                        continue;
+                    }
+                    shown += 1;
+                    last = Some(id.clone());
+                }
+                page.jobs.push(Pending::Ready {
+                    id,
+                    revision: saved.revision.to_hex().to_string(),
+                    files: saved.items.len(),
+                    completed: saved.states.values().filter(|s| s.done.is_some()).count(),
+                    closed: saved.closed,
+                    checkable,
+                    job: saved.head.job,
+                });
+            }
         }
-        if !closed && before.is_some() {
-            continue;
-        }
-        let (journal, snapshot) = match Journal::read_file(file, closed) {
-            Ok(data) => data,
-            Err(err) => {
-                page.jobs.push(unavailable(err));
-                continue;
-            }
-        };
-        let count = journal
-            .states
-            .values()
-            .filter(|s| s.proof.is_some())
-            .count();
-        if closed {
-            if count == 0 {
-                continue;
-            }
-            shown += 1;
-            last = Some(id.clone());
-        }
-        page.jobs.push(Pending::Ready {
-            recheck: closed,
-            inspectable: !closed
-                && (count > 0 || journal.states.values().any(|s| s.previous_proof.is_some())),
-            id,
-            revision: journal
-                .loaded_revision
-                .expect("parsed journal")
-                .to_hex()
-                .to_string(),
-            job: snapshot.job,
-            files: if closed { count } else { snapshot.items.len() },
-            completed: journal.states.values().filter(|x| x.done).count(),
-        });
     }
     Ok(page)
 }
-#[path = "audit.rs"]
-mod audit;
-pub use audit::{inspect_interrupted, recheck};
 fn validate_id(id: &str) -> io::Result<()> {
     if !id
         .strip_suffix(".job")
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
     {
-        return Err(issue("Invalid recovery ID"));
+        return Err(issue("Invalid record"));
     }
     Ok(())
 }
+
 pub enum RecoveryAction {
     Resume,
-    Inspect,
     Recheck,
 }
 pub fn reviewed_action(
@@ -411,10 +415,78 @@ pub fn reviewed_action(
 ) -> io::Result<Duration> {
     match action {
         RecoveryAction::Resume => resume_record(dir, id, c, Some(revision)),
-        RecoveryAction::Inspect => audit::read_saved(dir, id, c, false, Some(revision)),
-        RecoveryAction::Recheck => audit::read_saved(dir, id, c, true, Some(revision)),
+        RecoveryAction::Recheck => recheck_record(dir, id, c, Some(revision)),
     }
 }
+/// Takes a record out of the list, with the unfinished copies it left behind.
+/// Finished copies and originals stay as they are.
+pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
+    validate_id(id)?;
+    let path = dir.join(id);
+    let mut file = OpenOptions::new()
+        .access_mode(0x8000_0000 | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    plain(&file.metadata()?)?;
+    if let Ok(saved) = read(&mut file)
+        && !saved.closed
+    {
+        for (i, state) in &saved.states {
+            if state.done.is_none()
+                && let Some((part, id)) = &state.partial
+            {
+                remove_partial(&saved, *i, part, id);
+            }
+        }
+    }
+    remove(&file)
+}
+/// Only a file that is ours in every respect.
+fn remove_partial(saved: &Saved, index: usize, part: &Path, id: &Identity) {
+    let target = saved.head.root.join(&saved.items[index].rel);
+    let ours = part.parent() == target.parent()
+        && part
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains(".hikyaku-") && n.ends_with("-partial"));
+    if ours
+        && let Ok(file) = open(part, true)
+        && Identity::of(&file).is_ok_and(|now| now == *id && id.file.is_some())
+    {
+        let _ = remove(&file);
+    }
+}
+
+/// Finds the destination again, also if its drive has another letter by now.
+fn locate(head: &Head) -> io::Result<PathBuf> {
+    let right = |root: &Path| {
+        resolve_existing(root).is_ok_and(|r| r == root)
+            && Volume::of(root).is_ok_and(|v| v.serial == head.volume)
+    };
+    if right(&head.root) {
+        return Ok(head.root.clone());
+    }
+    if let Some(rest) = head
+        .root
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .and_then(|s| s.get(1..))
+        .filter(|s| s.starts_with(r":\"))
+    {
+        for letter in 'A'..='Z' {
+            let root = PathBuf::from(format!(r"\\?\{letter}{rest}"));
+            if right(&root) {
+                return Ok(root);
+            }
+        }
+    }
+    Err(issue(format!(
+        "The folder {} isn't there, or it is on another drive than before. Connect the drive this transfer was going to",
+        shown(&head.root)
+    )))
+}
+
 pub fn resume(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
     resume_record(dir, id, c, None)
 }
@@ -425,343 +497,119 @@ fn resume_record(
     revision: Option<&str>,
 ) -> io::Result<Duration> {
     let start = Instant::now();
+    let _awake = Awake::new();
     validate_id(id)?;
-    let (
-        journal,
-        Snapshot {
-            mut job,
-            items,
-            root,
-        },
-    ) = Journal::open(&dir.join(id))?;
-    journal.check_revision(revision)?;
-    if !root.is_absolute()
-        || resolve_existing(&root)? != root
-        || resolve_existing(&job.destination)? != root
-    {
-        return Err(issue("The destination folder has changed"));
-    }
+    let (journal, saved) = Journal::reopen(&dir.join(id), revision)?;
+    let mut job = saved.head.job.clone();
     if job.algorithm == "Off" {
+        // What was written before the interruption has to be looked at.
         job.algorithm = "BLAKE3".into();
     }
-    if !NAMES.contains(&job.algorithm.as_str()) || matches!(job.mode, Mode::Test) {
-        return Err(issue("Unsupported recovery settings"));
-    }
-    let mut dirs = HashSet::new();
-    let mut locks = vec![guard_dir(&root)?];
-    // A completed record is evidence about the past. Check the actual files
-    // before any worker can extend a partial or rename a replacement.
-    audit::check_completed(&journal, &job, &items, &root, c)?;
+    let root = locate(&saved.head)?;
+    let _guard = guard_dir(&root)?;
+    let mut ctx = Ctx::new(&job, c, Some(&journal), root, saved.head.kept.clone())?;
+    ctx.resumed = true;
+    make_folders(&ctx, &saved.folders);
+    let moving = matches!(job.mode, Mode::Move);
     let mut remaining = vec![];
-    for (i, item) in items.into_iter().enumerate() {
+    let mut again = vec![];
+    c.phase(&ctx.root, "Looking at what is already there");
+    for (i, item) in saved.items.into_iter().enumerate() {
         c.checkpoint()?;
-        if journal.states.get(&i).is_some_and(|s| s.done) {
-            continue;
-        }
-        if !item.dst.starts_with(&root)
-            || item.dst == root
-            || !item.src.is_absolute()
-            || item.dst == item.src
-        {
-            return Err(issue("Unsafe recovery path"));
-        }
-        // check_completed already verified both files and any previous
-        // version. Only the journal needs finishing after this interruption.
-        if let Some(state) = journal.states.get(&i)
-            && let Some((dst, Some(retained))) = &state.published
-            && let Some(proof) = &state.proof
-        {
-            journal.record(Event::Finished(i), false)?;
-            c.count.fetch_add(1, Relaxed);
-            c.record(Entry {
-                source: item.src,
-                target: dst.clone(),
-                size: item.len,
-                status: "Recovered".into(),
-                hash: proof.hash.clone(),
-                detail: format!(
-                    "Move rechecked. Original retained at {}",
-                    retained.display()
-                ),
-            });
-            continue;
-        }
-        for p in [&item.src, &item.dst] {
-            let parent = p.parent().ok_or_else(|| issue("Invalid folder"))?;
-            if dirs.insert(parent.to_owned()) {
-                locks.push(guard_dir(parent)?);
-                if resolve_existing(parent)? != parent {
-                    return Err(issue("Folder redirected since the interruption"));
-                }
-            }
-        }
-        c.total.fetch_add(item.len, Relaxed);
         c.count.fetch_add(1, Relaxed);
-        remaining.push((i, item))
+        c.total.fetch_add(item.len, Relaxed);
+        let Some(done) = journal.states.get(&i).and_then(|s| s.done.as_ref()) else {
+            remaining.push((i, item));
+            continue;
+        };
+        let target = ctx.root.join(&done.target);
+        let there = fs::symlink_metadata(&target).ok().filter(|m| m.is_file());
+        let left_alone = done.status == "Skipped";
+        if there.is_none() && !left_alone {
+            // Gone. Copy it again if the original is there.
+            remaining.push((i, item));
+            continue;
+        }
+        let changed = !left_alone && there.is_some_and(|m| m.len() != done.size);
+        if moving && !changed && done.status == "Verified" && fs::exists(&item.src)? {
+            again.push((i, item, done.clone(), target));
+            continue;
+        }
+        c.bytes.fetch_add(item.len, Relaxed);
+        c.checked.fetch_add(item.len, Relaxed);
+        c.reused.fetch_add(item.len, Relaxed);
+        c.record(Entry {
+            source: item.src,
+            target,
+            size: done.size,
+            status: if changed { "Skipped" } else { &done.status }.into(),
+            hash: if changed {
+                String::new()
+            } else {
+                done.proof.hash.clone()
+            },
+            detail: if changed {
+                "Copied before the interruption and changed since. It was left as it is"
+            } else {
+                "Finished before the interruption"
+            }
+            .into(),
+        });
     }
-    dispatch(&job, c, &remaining, Some(&journal), None)?;
+    // Before an original goes, its copy is read once more: a while has passed.
+    recheck_moves(&ctx, again)?;
+    dispatch(&ctx, &remaining)?;
+    finish(&ctx, &saved.folders, &saved.head.job.sources)?;
     Ok(start.elapsed())
 }
 
-#[cfg(test)]
-mod published_tests {
-    use super::*;
-
-    // Construct the filesystem and journal as they might look immediately after
-    // a crash. No actual source needs to be moved, replaced or removed.
-    struct Interrupted {
-        jobs: PathBuf,
-        id: String,
-        src: PathBuf,
-        dst: PathBuf,
-        retained: PathBuf,
-    }
-
-    fn fixture(legacy: bool, destination: &[u8], saved: Option<&[u8]>) -> Interrupted {
-        let root = PathBuf::from("local").join(format!(
-            "published-{}-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            ID.fetch_add(1, Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
-        let jobs = root.join("jobs");
-        let dest = root.join("out");
-        fs::create_dir(&dest).unwrap();
-        let src = root.join("sample.bin");
-        let dst = dest.join("sample.bin");
-        let retained = unique(&src, "moved");
-        File::create_new(&dst)
-            .unwrap()
-            .write_all(destination)
-            .unwrap();
-        if let Some(bytes) = saved {
-            File::create_new(&retained)
-                .unwrap()
-                .write_all(bytes)
-                .unwrap();
-        }
-        let job = Job {
-            sources: vec![src.clone()],
-            destination: dest.clone(),
-            mode: Mode::Move,
-            conflict: Conflict::Skip,
-            algorithm: "BLAKE3".into(),
-            workers: 1,
-            expected: String::new(),
-        };
-        let items = [Item {
-            src: src.clone(),
-            dst: dst.clone(),
-            len: 4,
-            modified: 0,
-            approved: None,
-            approved_id: None,
-            source_version: None,
-        }];
-        let journal = Journal::start(&jobs, &job, &items, &dest).unwrap();
-        let record = if legacy {
-            Event::Published(0, dst.clone(), Some(retained.clone()))
-        } else {
-            Event::MoveReady(
-                0,
-                dst.clone(),
-                retained.clone(),
-                Proof {
-                    hash: blake3::hash(b"good").to_hex().to_string(),
-                    streams: vec![],
-                },
-            )
-        };
-        journal.record(record, true).unwrap();
-        drop(journal);
-        let id = pending(&jobs).unwrap()[0].id().to_owned();
-        Interrupted {
-            jobs,
-            id,
-            src,
-            dst,
-            retained,
-        }
-    }
-
-    impl Interrupted {
-        fn blocked(&self, reason: &str) {
-            let path = self.jobs.join(&self.id);
-            let before = fs::read(&path).unwrap();
-            let c = Control::default();
-            let error = resume(&self.jobs, &self.id, &c).unwrap_err().to_string();
-            assert!(error.contains(reason), "{error}");
-            assert_eq!(c.complete.load(Relaxed), 0);
-            assert_eq!(c.bytes.load(Relaxed), 0);
-            assert_eq!(fs::read(path).unwrap(), before);
-            assert_eq!(pending(&self.jobs).unwrap().len(), 1);
-        }
-    }
-    #[test]
-    fn inspection_reports_both_paths_without_resuming_an_ambiguous_move() {
-        let f = fixture(false, b"good", None);
-        File::create_new(&f.src)
-            .unwrap()
-            .write_all(b"good")
-            .unwrap();
-        let path = f.jobs.join(&f.id);
-        let before = fs::read(&path).unwrap();
-        assert!(matches!(
-            &history(&f.jobs).unwrap()[..],
-            [Pending::Ready {
-                inspectable: true,
-                recheck: false,
-                ..
-            }]
-        ));
-        let c = Control::default();
-        inspect_interrupted(&f.jobs, &f.id, &c).unwrap();
-        assert_eq!(c.complete.load(Relaxed), 1);
-        assert_eq!(c.failed.load(Relaxed), 1);
-        assert_eq!(c.log.lock().unwrap()[1].source, f.retained);
-        assert_eq!(fs::read(path).unwrap(), before);
-        assert_eq!(fs::read(&f.src).unwrap(), b"good");
-        assert_eq!(fs::read(&f.dst).unwrap(), b"good");
-        assert!(!f.retained.exists());
-        f.blocked("original path");
-    }
-
-    #[test]
-    fn interrupted_move_verifies_both_paths_before_closing() {
-        let f = fixture(false, b"good", Some(b"good"));
-        let c = Control::default();
-        resume(&f.jobs, &f.id, &c).unwrap();
-        assert_eq!(c.log.lock().unwrap()[0].status, "Recovered");
-        assert_eq!(c.bytes.load(Relaxed), 0);
-        assert_eq!(c.complete.load(Relaxed), 1);
-        assert_eq!(c.skipped.load(Relaxed), 0);
-        assert!(pending(&f.jobs).unwrap().is_empty());
-        let audit = Control::default();
-        recheck(&f.jobs, &f.id, &audit).unwrap();
-        assert_eq!(audit.complete.load(Relaxed), 2);
-        assert_eq!(fs::read(f.dst).unwrap(), b"good");
-        assert_eq!(fs::read(f.retained).unwrap(), b"good");
-        assert!(!f.src.exists());
-    }
-    #[test]
-    fn interrupted_move_rejects_equal_size_damage_and_missing_files() {
-        fixture(false, b"oops", Some(b"good")).blocked("Destination failed recheck");
-        fixture(false, b"good", Some(b"oops")).blocked("Retained original failed recheck");
-        fixture(false, b"good", None).blocked("Retained original failed recheck");
-    }
-    #[test]
-    fn interrupted_move_preserves_ambiguous_or_legacy_states() {
-        let f = fixture(false, b"good", None);
-        File::create_new(&f.src)
-            .unwrap()
-            .write_all(b"good")
-            .unwrap();
-        f.blocked("original path");
-        assert_eq!(fs::read(f.src).unwrap(), b"good");
-        assert!(!f.retained.exists());
-        fixture(true, b"good", Some(b"good")).blocked("no completed verification record");
-    }
-    #[test]
-    fn interrupted_move_checks_streams_and_previous_version() {
-        let f = fixture(false, b"good", Some(b"good"));
-        File::create_new(stream_path(&f.dst, ":note"))
-            .unwrap()
-            .write_all(b"extra")
-            .unwrap();
-        f.blocked("Named streams changed");
-        let f = fixture(false, b"good", Some(b"good"));
-        let (journal, _) = Journal::open(&f.jobs.join(&f.id)).unwrap();
-        let previous = unique(&f.dst, "previous");
-        journal
-            .record(
-                Event::Backup(
-                    0,
-                    previous.clone(),
-                    3,
-                    Proof {
-                        hash: blake3::hash(b"old").to_hex().to_string(),
-                        streams: vec![],
-                    },
-                ),
-                true,
-            )
-            .unwrap();
-        drop(journal);
-        File::create_new(previous)
-            .unwrap()
-            .write_all(b"bad")
-            .unwrap();
-        f.blocked("Previous version failed recheck");
-    }
+/// Compares finished copies with their recorded checksums. Only reads.
+pub fn recheck(dir: &Path, id: &str, c: &Control) -> io::Result<Duration> {
+    recheck_record(dir, id, c, None)
 }
-
-#[test]
-fn recover_between_replacement_renames() {
-    let root = PathBuf::from("local").join(format!(
-        "swap-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let jobs = root.join("jobs");
-    let dest = root.join("out");
-    fs::create_dir_all(&dest).unwrap();
-    let src = root.join("file");
-    fs::write(&src, b"new content").unwrap();
-    fs::write(dest.join("file"), b"original").unwrap();
-    let src = src.canonicalize().unwrap();
-    let dest = dest.canonicalize().unwrap();
-    let target = dest.join("file");
-    let job = Job {
-        sources: vec![src.clone()],
-        destination: dest.clone(),
-        mode: Mode::Copy,
-        conflict: Conflict::Newer,
-        algorithm: "BLAKE3".into(),
-        workers: 1,
-        expected: String::new(),
-    };
-    let items = [Item {
-        approved: None,
-        approved_id: None,
-        source_version: None,
-        src: src.clone(),
-        dst: target.clone(),
-        len: 11,
-        modified: src.metadata().unwrap().last_write_time(),
-    }];
-    let journal = Journal::start(&jobs, &job, &items, &dest).unwrap();
-    let backup = unique(&target, "previous");
-    journal
-        .record(
-            Event::Backup(
-                0,
-                backup.clone(),
-                8,
-                Proof {
-                    hash: blake3::hash(b"original").to_hex().to_string(),
-                    streams: vec![],
-                },
-            ),
-            true,
-        )
-        .unwrap();
-    rename(&open(&target, true).unwrap(), &backup).unwrap();
-    drop(journal);
-    // A later change to the source must not prevent restoration of the old file.
-    File::options()
-        .append(true)
-        .open(src)
-        .unwrap()
-        .write_all(b"!")
-        .unwrap();
-    let c = Control::default();
-    resume(&jobs, pending(&jobs).unwrap()[0].id(), &c).unwrap();
-    assert_eq!(c.failed.load(Relaxed), 1);
-    assert_eq!(fs::read(target).unwrap(), b"original");
+fn recheck_record(
+    dir: &Path,
+    id: &str,
+    c: &Control,
+    revision: Option<&str>,
+) -> io::Result<Duration> {
+    let start = Instant::now();
+    let _awake = Awake::new();
+    validate_id(id)?;
+    let mut file = open(&dir.join(id), false)?;
+    let saved = read(&mut file)?;
+    saved.check(revision)?;
+    let mut job = saved.head.job.clone();
+    if job.algorithm == "Off" {
+        job.algorithm = "BLAKE3".into();
+    }
+    job.mode = Mode::Test;
+    job.expected = String::new();
+    let root = locate(&saved.head)?;
+    let mut states = saved.states.into_iter().collect::<Vec<_>>();
+    states.sort_unstable_by_key(|(i, _)| *i);
+    let items = states
+        .into_iter()
+        .filter_map(|(i, s)| s.done.map(|d| (i, d)))
+        .filter(|(_, d)| !d.proof.hash.is_empty())
+        .map(|(i, d)| {
+            let item = Item {
+                src: root.join(&d.target),
+                rel: PathBuf::new(),
+                len: d.size,
+                approved: None,
+                proof: Some(d.proof),
+            };
+            (i, item)
+        })
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return Err(issue("This transfer has no checksums to compare with"));
+    }
+    c.count.store(items.len(), Relaxed);
+    c.total
+        .store(items.iter().map(|(_, i)| i.len).sum(), Relaxed);
+    let ctx = Ctx::new(&job, c, None, PathBuf::new(), String::new())?;
+    dispatch(&ctx, &items)?;
+    Ok(start.elapsed())
 }

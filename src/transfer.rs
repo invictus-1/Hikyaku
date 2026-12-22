@@ -1,10 +1,10 @@
+//! Transfers: what is asked for, what it means for each file, and how it ends.
 use crate::hash::{NAMES, hasher};
 use serde::{Deserialize, Serialize};
-use std::os::windows::fs::FileTimesExt;
 use std::{
     collections::HashSet,
-    fs::{self, File, FileTimes, OpenOptions},
-    io::{self, Read, Seek, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -21,35 +21,41 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::*};
-#[cfg(test)]
-#[path = "control_tests.rs"]
-mod control_tests;
+use windows_sys::Win32::Storage::FileSystem::*;
+#[path = "disk.rs"]
+mod disk;
+#[path = "engine.rs"]
+mod engine;
 #[path = "journal.rs"]
 mod journal;
 #[path = "manifest.rs"]
 mod manifest;
+#[path = "originals.rs"]
+mod originals;
 #[path = "paths.rs"]
 mod paths;
-pub use paths::resolve_existing;
 #[cfg(test)]
-#[path = "replacement_tests.rs"]
-mod replacement_tests;
-use journal::{Event, Journal, Proof, State};
+#[path = "engine_tests.rs"]
+mod tests;
+use disk::{Basic, Version, Volume, fold, remove, round_up};
+use engine::{Ctx, dispatch};
+use journal::{Done, Head, Journal, Line, Proof};
 pub use journal::{
-    HistoryPage, Pending, RecoveryAction, history, history_page, inspect_interrupted, pending,
-    recheck, resume, reviewed_action,
+    HistoryPage, Pending, RecoveryAction, forget, history, history_page, pending, recheck, resume,
+    reviewed_action,
 };
 pub use manifest::{export_manifest, verify_manifest};
+use originals::{finish, recheck_moves};
+pub use paths::resolve_existing;
 
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Copy,
     Move,
     Test,
 }
-#[derive(Clone, Deserialize, Serialize, Debug)]
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Conflict {
     Skip,
@@ -57,6 +63,15 @@ pub enum Conflict {
     Newer,
     Ask,
     Replace,
+}
+/// What becomes of the originals after a move to another drive.
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Originals {
+    #[default]
+    Bin,
+    Delete,
+    Keep,
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Job {
@@ -68,6 +83,8 @@ pub struct Job {
     pub workers: usize,
     #[serde(default)]
     pub expected: String,
+    #[serde(default)]
+    pub originals: Originals,
 }
 #[derive(Serialize, Clone, Debug)]
 pub struct Entry {
@@ -77,6 +94,13 @@ pub struct Entry {
     pub status: String,
     pub hash: String,
     pub detail: String,
+}
+/// Moved, kept, and why something was kept.
+#[derive(Default, Clone, Debug, Serialize)]
+pub struct Farewell {
+    pub gone: usize,
+    pub kept: usize,
+    pub why: String,
 }
 const RUNNING: u8 = 0;
 const PAUSED: u8 = 1;
@@ -94,9 +118,7 @@ pub struct Timings {
 #[derive(Default)]
 pub struct Control {
     #[cfg(test)]
-    corrupt_before_readback: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    fault: Option<replacement_tests::Fault>,
+    fault: Mutex<Option<Fault>>,
     state: AtomicU8,
     safety_error: std::sync::OnceLock<String>,
     parked: Mutex<usize>,
@@ -114,6 +136,7 @@ pub struct Control {
     pub skipped: AtomicUsize,
     pub current: Mutex<(String, String)>,
     pub log: Mutex<Vec<Entry>>,
+    pub farewell: Mutex<Option<Farewell>>,
 }
 fn issue(s: impl Into<String>) -> io::Error {
     io::Error::other(s.into())
@@ -183,8 +206,15 @@ impl Control {
         }
         Ok(())
     }
+    /// Ends a stage. A reason for stopping comes first.
+    fn checkpoint_final(&self) -> io::Result<()> {
+        match self.safety_error.get() {
+            Some(reason) => Err(issue(reason.clone())),
+            None => self.checkpoint(),
+        }
+    }
     fn phase(&self, p: &Path, phase: &str) {
-        *self.current.lock().unwrap() = (p.display().to_string(), phase.into());
+        *self.current.lock().unwrap() = (shown(p), phase.into());
     }
     fn record(&self, e: Entry) {
         match e.status.as_str() {
@@ -196,6 +226,52 @@ impl Control {
         self.log.lock().unwrap().push(e)
     }
 }
+
+/// Faults a test can ask for.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fault {
+    /// One wrong byte on the drive, once.
+    WrongOnce,
+    /// The same, however often it is written.
+    WrongAlways,
+    Publish,
+    BetweenRenames,
+}
+#[cfg(test)]
+impl Control {
+    fn with(fault: Fault) -> Self {
+        Self {
+            fault: Mutex::new(Some(fault)),
+            ..Self::default()
+        }
+    }
+    /// Changes a byte of a copy after it was written, as a bad drive would.
+    fn tamper(&self, out: &disk::Direct, first: bool) -> io::Result<()> {
+        let fault = *self.fault.lock().unwrap();
+        if !(fault == Some(Fault::WrongAlways) || first && fault == Some(Fault::WrongOnce)) {
+            return Ok(());
+        }
+        let size = out.0.metadata()?.len();
+        let len = size.min(4096) as usize;
+        let lane = disk::Lane::new()?;
+        let mut page = disk::Block::new(4096)?;
+        out.read(&lane, &mut page, 0, len)?;
+        page[len / 2] ^= 1;
+        out.write(&lane, &mut page, 0, len)?;
+        out.0.set_len(size)?;
+        out.0.sync_all()
+    }
+    fn trip(&self, at: Fault) -> io::Result<()> {
+        let mut fault = self.fault.lock().unwrap();
+        if *fault == Some(at) {
+            *fault = None;
+            return Err(io::Error::from_raw_os_error(5));
+        }
+        Ok(())
+    }
+}
+
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
 }
@@ -203,38 +279,94 @@ unsafe extern "C" {
     fn publish(file: *mut std::ffi::c_void, path: *const u16) -> u32;
     fn disk_kind(path: *const u16) -> i32;
 }
+/// Names an open file. Never replaces another one.
 fn rename(f: &File, p: &Path) -> io::Result<()> {
-    let r = unsafe { publish(f.as_raw_handle(), wide(p).as_ptr()) };
-    if r == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(r as _))
+    // SAFETY: an open handle and a zero-terminated path.
+    match unsafe { publish(f.as_raw_handle(), wide(p).as_ptr()) } {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as _)),
+    }
+}
+/// A path the way people write it.
+fn shown(p: &Path) -> String {
+    let s = p.display().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_owned)
+}
+fn size_text(n: u64) -> String {
+    match n {
+        0..1_000_000 => format!("{} KB", n.div_ceil(1000)),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
+        _ => format!("{:.1} GB", n as f64 / 1e9),
+    }
+}
+/// Windows' errors in words that say what to do.
+fn explain(e: &io::Error) -> String {
+    let text = match e.raw_os_error() {
+        Some(2 | 3) => "It isn't there any more",
+        Some(5) => "Windows doesn't allow access to it",
+        Some(19) => "The drive is write-protected",
+        Some(23 | 483 | 1117) => {
+            "The drive couldn't read or write this part. It may be failing: back it up soon"
+        }
+        Some(32 | 33) => "Another program is using it. Close that program and try again",
+        Some(39 | 112) => "The drive is full",
+        Some(123) => "The destination doesn't allow this name",
+        Some(206) => "The name is too long for the destination",
+        Some(223) => "The file is too large for the destination's format",
+        Some(21 | 55 | 59 | 64 | 121 | 433 | 1006 | 1167 | 1231 | 1392 | 1617) => {
+            "The drive isn't reachable any more"
+        }
+        _ => return e.to_string(),
+    };
+    text.into()
+}
+/// Errors that would hit every file after this one, too.
+fn hopeless(e: &io::Error) -> Option<&'static str> {
+    match e.raw_os_error()? {
+        39 | 112 => Some("The drive is full. Make room and resume the transfer in Recovery"),
+        21 | 55 | 59 | 64 | 433 | 1167 | 1231 | 1617 => {
+            Some("The drive was disconnected. Connect it and resume the transfer in Recovery")
+        }
+        _ => None,
     }
 }
 fn plain(m: &fs::Metadata) -> io::Result<()> {
-    if m.file_attributes()
-        & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_OFFLINE)
-        != 0
-    {
+    const ONLINE_ONLY: u32 = 0x0044_0000 | FILE_ATTRIBUTE_OFFLINE;
+    let a = m.file_attributes();
+    if a & ONLINE_ONLY != 0 {
         return Err(issue(
-            "Link, offline or EFS-encrypted item. Use Explorer for this item.",
+            "This is only online. Open it once so that it is on this PC",
+        ));
+    }
+    if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(issue(
+            "This is a link to another place. Choose what it leads to",
+        ));
+    }
+    if a & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        return Err(issue(
+            "Windows encrypted this for your account. A copy would lose that protection. Use Explorer for it",
         ));
     }
     Ok(())
 }
-fn open(p: &Path, moving: bool) -> io::Result<File> {
+fn open(p: &Path, delete: bool) -> io::Result<File> {
     let f = OpenOptions::new()
-        .access_mode(0x80000000 | if moving { DELETE } else { 0 })
+        .access_mode(0x8000_0000 | if delete { DELETE } else { 0 })
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(p)?;
     plain(&f.metadata()?)?;
     Ok(f)
 }
-// Hold directory handles without FILE_SHARE_DELETE through publication.
+/// Keeps a folder in its place. Without FILE_LIST_DIRECTORY Windows would ignore
+/// that others may not rename or remove it.
 fn guard_dir(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
@@ -245,142 +377,6 @@ fn guard_dir(path: &Path) -> io::Result<File> {
     }
     Ok(f)
 }
-// A fixed, aligned FILE_STREAM_INFO buffer for the common single ::$DATA
-// record. Do not walk offsets or interpret partial results on overflow.
-#[repr(C, align(8))]
-#[derive(Default)]
-struct StreamProbe {
-    next: u32,
-    name_bytes: u32,
-    size: i64,
-    allocated: i64,
-    name: [u16; 32],
-}
-const _: () = {
-    use std::mem::offset_of;
-    assert!(offset_of!(StreamProbe, next) == offset_of!(FILE_STREAM_INFO, NextEntryOffset));
-    assert!(offset_of!(StreamProbe, name_bytes) == offset_of!(FILE_STREAM_INFO, StreamNameLength));
-    assert!(offset_of!(StreamProbe, size) == offset_of!(FILE_STREAM_INFO, StreamSize));
-    assert!(offset_of!(StreamProbe, name) == offset_of!(FILE_STREAM_INFO, StreamName));
-};
-impl StreamProbe {
-    fn unnamed_only(&self, expected: u64) -> bool {
-        self.next == 0
-            && self.size >= 0
-            && self.size as u64 == expected
-            && self.name_bytes == 14
-            && self.name[..7].iter().copied().eq("::$DATA".encode_utf16())
-    }
-}
-fn only_default_stream(file: &File, expected: u64) -> bool {
-    let mut probe = StreamProbe::default();
-    // SAFETY: the handle remains open throughout the call. The stack buffer
-    // is 8-byte aligned and all bit patterns are valid for its integer fields.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileStreamInfo,
-            std::ptr::from_mut(&mut probe).cast(),
-            std::mem::size_of::<StreamProbe>() as u32,
-        )
-    };
-    ok != 0 && probe.unnamed_only(expected)
-}
-#[test]
-fn stream_probe_requires_one_complete_unnamed_record() {
-    let mut probe = StreamProbe {
-        size: 42,
-        name_bytes: 14,
-        ..Default::default()
-    };
-    for (slot, unit) in probe.name.iter_mut().zip("::$DATA".encode_utf16()) {
-        *slot = unit;
-    }
-    assert!(probe.unnamed_only(42));
-    assert!(!probe.unnamed_only(41));
-    probe.next = 40;
-    assert!(!probe.unnamed_only(42));
-    probe.next = 0;
-    for length in [0, 7, 12, 13, 15, 16, u32::MAX] {
-        probe.name_bytes = length;
-        assert!(!probe.unnamed_only(42));
-    }
-    probe.name_bytes = 14;
-    probe.name[1] = b'a' as u16;
-    assert!(!probe.unnamed_only(42));
-}
-#[test]
-fn stream_probe_defers_to_enumeration_for_extra_streams() {
-    let root = PathBuf::from("local").join(format!(
-        "stream-probe-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&root).unwrap();
-    let p = root.join("ordinary.bin");
-    File::create_new(&p).unwrap().write_all(b"content").unwrap();
-    assert!(only_default_stream(&open(&p, false).unwrap(), 7));
-    for i in 1..=12 {
-        File::create_new(stream_path(&p, &format!(":note{i}")))
-            .unwrap()
-            .write_all(b"note")
-            .unwrap();
-        assert!(!only_default_stream(&open(&p, false).unwrap(), 7));
-        assert_eq!(streams(&p).unwrap().len(), i);
-    }
-}
-fn streams(p: &Path) -> io::Result<Vec<String>> {
-    let mut data = WIN32_FIND_STREAM_DATA::default();
-    let mut names = vec![];
-    unsafe {
-        let h = FindFirstStreamW(
-            wide(p).as_ptr(),
-            0,
-            (&mut data as *mut WIN32_FIND_STREAM_DATA).cast(),
-            0,
-        );
-        if h == INVALID_HANDLE_VALUE {
-            let err = io::Error::last_os_error();
-            return if matches!(err.raw_os_error(), Some(1 | 38 | 50 | 87)) {
-                Ok(names)
-            } else {
-                Err(err)
-            };
-        }
-        loop {
-            let end = data
-                .cStreamName
-                .iter()
-                .position(|&v| v == 0)
-                .unwrap_or(data.cStreamName.len());
-            let s = String::from_utf16(&data.cStreamName[..end]);
-            if let Ok(s) = s {
-                if s != "::$DATA" {
-                    names.push(s)
-                }
-            } else {
-                FindClose(h);
-                return Err(issue("Unsupported stream name"));
-            }
-            if FindNextStreamW(h, (&mut data as *mut WIN32_FIND_STREAM_DATA).cast()) == 0 {
-                let err = io::Error::last_os_error();
-                FindClose(h);
-                if err.raw_os_error() != Some(38) {
-                    return Err(err);
-                }
-                break;
-            }
-        }
-    }
-    Ok(names)
-}
-fn stream_path(path: &Path, name: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(name);
-    s.into()
-}
 static ID: AtomicU64 = AtomicU64::new(1);
 fn unique(p: &Path, tag: &str) -> PathBuf {
     let id = ID.fetch_add(1, Relaxed);
@@ -389,8 +385,11 @@ fn unique(p: &Path, tag: &str) -> PathBuf {
         .unwrap_or_default()
         .as_nanos();
     let trailer = format!(".hikyaku-{stamp:x}-{id}-{tag}");
-    let mut name = p.file_name().unwrap().to_owned();
-    if name.encode_wide().count() + trailer.len() > 255 {
+    let mut name = p.file_name().expect("always has a name").to_owned();
+    // Linux-based network drives count bytes.
+    if name.encode_wide().count() + trailer.len() > 255
+        || name.to_string_lossy().len() + trailer.len() > 255
+    {
         name = format!(
             "{:016x}",
             xxhash_rust::xxh3::xxh3_64(p.to_string_lossy().as_bytes())
@@ -401,7 +400,7 @@ fn unique(p: &Path, tag: &str) -> PathBuf {
     p.with_file_name(name)
 }
 fn numbered(p: &Path, n: usize) -> PathBuf {
-    let mut name = p.file_stem().unwrap().to_owned();
+    let mut name = p.file_stem().expect("always has a name").to_owned();
     name.push(format!(" ({n})"));
     if let Some(ext) = p.extension() {
         name.push(".");
@@ -409,126 +408,206 @@ fn numbered(p: &Path, n: usize) -> PathBuf {
     }
     p.with_file_name(name)
 }
-fn normalized(path: &Path) -> String {
-    path.to_string_lossy().to_uppercase()
+fn compare(a: &str, b: &str) -> io::Result<()> {
+    if !a.eq_ignore_ascii_case(b) {
+        return Err(issue(format!(
+            "The checksum doesn't match. Expected {a}, read {b}"
+        )));
+    }
+    Ok(())
 }
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-struct SourceVersion {
-    file: u64,
-    volume: u32,
-    changed: i64,
+/// Keeps the PC from falling asleep in the middle of a transfer.
+struct Awake;
+impl Awake {
+    fn new() -> Self {
+        use windows_sys::Win32::System::Power::*;
+        // SAFETY: a plain request for this thread.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        Self
+    }
 }
-
-impl SourceVersion {
-    fn read(file: &File) -> io::Result<Self> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let mut basic = FILE_BASIC_INFO::default();
-        // Take both readings from the same open file, never from a second path lookup.
-        unsafe {
-            if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0
-                || GetFileInformationByHandleEx(
-                    file.as_raw_handle(),
-                    FileBasicInfo,
-                    (&mut basic as *mut FILE_BASIC_INFO).cast(),
-                    std::mem::size_of::<FILE_BASIC_INFO>() as u32,
-                ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        let file = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-        if file == 0 {
-            return Err(issue("Windows did not supply a source file ID"));
-        }
-        Ok(Self {
-            file,
-            volume: info.dwVolumeSerialNumber,
-            changed: basic.ChangeTime,
-        })
+impl Drop for Awake {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Power::*;
+        // SAFETY: as above.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 struct Item {
     src: PathBuf,
-    dst: PathBuf,
+    /// Below the destination folder.
+    rel: PathBuf,
     len: u64,
-    modified: u64,
+    /// The file that may be replaced, as it was when the question was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_version: Option<SourceVersion>,
-    #[serde(default)]
-    approved: Option<(u64, u64)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    approved_id: Option<(u64, u32)>,
+    approved: Option<Version>,
+    /// For checking: what must be found.
+    #[serde(skip)]
+    proof: Option<Proof>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+struct Folder {
+    src: PathBuf,
+    rel: PathBuf,
+    basic: Basic,
+    /// Made by this transfer.
+    new: bool,
+}
+struct Problem {
+    src: PathBuf,
+    target: PathBuf,
+    why: String,
 }
 struct Plan<'a> {
-    job: &'a Job,
     ctrl: &'a Control,
+    test: bool,
+    root: PathBuf,
     items: Vec<Item>,
-    locks: Vec<File>,
-    reserved: HashSet<String>,
+    /// For each item: its folder at the destination existed before.
+    beside: Vec<bool>,
+    folders: Vec<Folder>,
+    problems: Vec<Problem>,
 }
-impl Plan<'_> {
-    fn walk(&mut self, root: PathBuf, dest: PathBuf) -> io::Result<()> {
-        let test = matches!(self.job.mode, Mode::Test);
-        let mut pending = vec![(root, dest)];
-        while let Some((src, mut dst)) = pending.pop() {
-            self.ctrl.checkpoint()?;
-            let m = fs::symlink_metadata(&src)?;
-            plain(&m)?;
-            if src.to_str().is_none() {
-                return Err(issue("Unsupported path encoding"));
-            }
-            if !test {
-                let key = normalized(&dst);
-                if !self.reserved.insert(key) {
-                    if !matches!(self.job.conflict, Conflict::Both) {
-                        return Err(issue(
-                            "Multiple sources have the same target. Select Keep both.",
-                        ));
-                    }
-                    let mut i = 2;
-                    while !self.reserved.insert(normalized(&numbered(&dst, i))) {
-                        i += 1
-                    }
-                    dst = numbered(&dst, i);
-                }
-            }
-            if m.is_dir() {
-                self.locks.push(guard_dir(&src)?);
-                if !test {
-                    if !dst.try_exists()? {
-                        fs::create_dir(&dst)?
-                    }
-                    self.locks.push(guard_dir(&dst)?);
-                }
-                for child in fs::read_dir(&src)? {
-                    let child = child?;
-                    pending.push((child.path(), dst.join(child.file_name())))
-                }
-            } else if m.is_file() {
-                self.ctrl.total.fetch_add(m.len(), Relaxed);
-                self.ctrl.count.fetch_add(1, Relaxed);
-                self.items.push(Item {
-                    source_version: if matches!(self.job.mode, Mode::Move) {
-                        open(&src, false)
-                            .and_then(|file| SourceVersion::read(&file))
-                            .ok()
-                    } else {
-                        None
-                    },
-                    src,
-                    dst,
-                    len: m.len(),
-                    modified: m.last_write_time(),
-                    approved: None,
-                    approved_id: None,
-                });
+impl<'a> Plan<'a> {
+    fn new(ctrl: &'a Control, root: PathBuf) -> Self {
+        Self {
+            ctrl,
+            test: root.as_os_str().is_empty(),
+            root,
+            items: vec![],
+            beside: vec![],
+            folders: vec![],
+            problems: vec![],
+        }
+    }
+    fn problem(&mut self, src: PathBuf, rel: &Path, why: String) {
+        self.problems.push(Problem {
+            src,
+            target: if self.test {
+                PathBuf::new()
             } else {
-                return Err(issue("Unsupported source"));
+                self.root.join(rel)
+            },
+            why,
+        });
+    }
+    fn file(&mut self, src: PathBuf, rel: PathBuf, len: u64, beside: bool) {
+        self.ctrl.total.fetch_add(len, Relaxed);
+        self.ctrl.count.fetch_add(1, Relaxed);
+        self.beside.push(beside);
+        self.items.push(Item {
+            src,
+            rel,
+            len,
+            approved: None,
+            proof: None,
+        });
+    }
+    /// Lists everything below one chosen item. What can't be copied is noted and
+    /// doesn't keep the rest from being copied.
+    fn walk(&mut self, src: PathBuf, rel: PathBuf) -> io::Result<()> {
+        let m = match fs::symlink_metadata(&src).and_then(|m| plain(&m).map(|_| m)) {
+            Ok(m) => m,
+            Err(e) => {
+                self.problem(src, &rel, explain(&e));
+                return Ok(());
+            }
+        };
+        if m.is_file() {
+            self.file(src, rel, m.len(), true);
+            return Ok(());
+        }
+        let mut pending = vec![(src, rel, Basic::of(&m), true)];
+        while let Some((src, rel, basic, beside)) = pending.pop() {
+            self.ctrl.checkpoint()?;
+            let mut new = true;
+            if !self.test {
+                if beside {
+                    let target = self.root.join(&rel);
+                    match fs::symlink_metadata(&target) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        Err(e) => {
+                            self.problem(src, &rel, explain(&e));
+                            continue;
+                        }
+                        Ok(m) if m.is_dir() && plain(&m).is_ok() => new = false,
+                        Ok(_) => {
+                            self.problem(
+                                src,
+                                &rel,
+                                "A file or a link with this folder's name is already there".into(),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                self.folders.push(Folder {
+                    src: src.clone(),
+                    rel: rel.clone(),
+                    basic,
+                    new,
+                });
+            }
+            let children = match fs::read_dir(&src) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.problem(src, &rel, explain(&e));
+                    continue;
+                }
+            };
+            let mut names = HashSet::new();
+            for child in children {
+                let child = match child.and_then(|c| c.metadata().map(|m| (c, m))) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.problem(src.clone(), &rel, explain(&e));
+                        break;
+                    }
+                };
+                let (child, m) = child;
+                let (path, name) = (child.path(), child.file_name());
+                let to = if self.test {
+                    PathBuf::new()
+                } else {
+                    rel.join(&name)
+                };
+                if name.to_str().is_none() {
+                    self.problem(
+                        path,
+                        &to,
+                        "The name has characters that can't be read. Rename it first".into(),
+                    );
+                } else if let Err(e) = plain(&m) {
+                    self.problem(path, &to, explain(&e));
+                } else if !self.test && !names.insert(fold(name.encode_wide())) {
+                    self.problem(
+                        path,
+                        &to,
+                        "Another one here has the same name apart from capital letters".into(),
+                    );
+                } else if m.is_dir() {
+                    pending.push((path, to, Basic::of(&m), !new));
+                } else {
+                    self.file(path, to, m.len(), !new);
+                }
             }
         }
         Ok(())
+    }
+    fn report(&mut self) {
+        for p in std::mem::take(&mut self.problems) {
+            self.ctrl.count.fetch_add(1, Relaxed);
+            self.ctrl.record(Entry {
+                source: p.src,
+                target: p.target,
+                size: 0,
+                status: "Failed".into(),
+                hash: String::new(),
+                detail: p.why,
+            });
+        }
     }
 }
 pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
@@ -537,7 +616,7 @@ pub fn run(job: &Job, c: &Control) -> io::Result<Duration> {
 pub fn run_saved(job: &Job, c: &Control, dir: &Path) -> io::Result<Duration> {
     prepare(job, c, Some(dir), None)
 }
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct Collision {
     pub source: PathBuf,
     pub target: PathBuf,
@@ -553,6 +632,27 @@ pub fn run_interactive(
 ) -> io::Result<Duration> {
     prepare(job, c, Some(dir), Some(resolve))
 }
+/// Whether `a` is `b` or inside it.
+fn below(a: &Path, b: &Path) -> bool {
+    let (a, b) = (
+        fold(a.as_os_str().encode_wide()),
+        fold(b.as_os_str().encode_wide()),
+    );
+    let slash = b'\\' as u16;
+    a == b
+        || a.strip_prefix(&b[..])
+            .is_some_and(|s| s.first() == Some(&slash) || b.last() == Some(&slash))
+}
+fn free_name(path: &Path) -> io::Result<PathBuf> {
+    let mut n = 2;
+    loop {
+        let p = numbered(path, n);
+        if fs::symlink_metadata(&p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            return Ok(p);
+        }
+        n += 1;
+    }
+}
 fn prepare(
     job: &Job,
     c: &Control,
@@ -560,184 +660,244 @@ fn prepare(
     resolve: Option<&Resolver<'_>>,
 ) -> io::Result<Duration> {
     let started = Instant::now();
-    let test = matches!(job.mode, Mode::Test);
+    let _awake = Awake::new();
+    let test = job.mode == Mode::Test;
+    let moving = job.mode == Mode::Move;
     if job.sources.is_empty() {
         return Err(issue("Choose files or folders"));
     }
     if !NAMES.contains(&job.algorithm.as_str())
-        && (job.algorithm != "Off" || !matches!(job.mode, Mode::Copy))
+        && (job.algorithm != "Off" || job.mode != Mode::Copy)
     {
-        return Err(issue("Choose a verification algorithm"));
+        return Err(issue("Choose how to check the files"));
+    }
+    if job.conflict == Conflict::Replace {
+        return Err(issue("Replacing needs a look at the files first"));
     }
     if !job.expected.is_empty()
         && (!test
             || job.expected.len() != hasher(&job.algorithm, false).finish().len()
             || !job.expected.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err(issue("Check the expected checksum and algorithm"));
+        return Err(issue("This checksum doesn't belong to the chosen algorithm"));
     }
-    let mut plan = Plan {
-        job,
-        ctrl: c,
-        items: vec![],
-        locks: vec![],
-        reserved: HashSet::new(),
-    };
-    let target = if test {
+    let root = if test {
         PathBuf::new()
     } else {
         if job.destination.as_os_str().is_empty() {
             return Err(issue("Select a destination"));
         }
-        let d = resolve_existing(&job.destination).map_err(|error| {
+        resolve_existing(&job.destination).map_err(|e| {
             io::Error::new(
-                error.kind(),
+                e.kind(),
                 format!(
-                    "Cannot verify the destination folder {}. No transfer started. {error}",
-                    job.destination.display()
+                    "The destination {} can't be opened. Nothing was copied. {}",
+                    job.destination.display(),
+                    explain(&e)
                 ),
             )
-        })?;
-        plan.locks.push(guard_dir(&d)?);
-        d
+        })?
     };
-    let mut roots = vec![];
-    let below = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|s| s.starts_with('\\'));
+    let _guard = if test { None } else { Some(guard_dir(&root)?) };
+    let mut plan = Plan::new(c, root.clone());
+    // Where each chosen item goes.
+    let mut roots: Vec<(PathBuf, PathBuf)> = vec![];
+    let mut names = HashSet::new();
     for p in &job.sources {
-        plain(&fs::symlink_metadata(p)?)?;
-        let p = resolve_existing(p)?;
-        let Some(name) = p.file_name() else {
+        let real = match fs::symlink_metadata(p)
+            .and_then(|m| plain(&m))
+            .and_then(|_| resolve_existing(p))
+        {
+            Ok(real) => real,
+            Err(e) => {
+                plan.problem(
+                    p.clone(),
+                    Path::new(p.file_name().unwrap_or_default()),
+                    explain(&e),
+                );
+                continue;
+            }
+        };
+        let Some(name) = real.file_name() else {
             return Err(issue("Select items inside a drive"));
         };
-        let lower = normalized(&p);
-        if !test
-            && (below(&normalized(&target), &lower)
-                || normalized(&target.join(name)) == lower
-                    && !(matches!(job.conflict, Conflict::Both | Conflict::Ask)
-                        && matches!(job.mode, Mode::Copy)))
+        if roots
+            .iter()
+            .any(|(q, _)| below(&real, q) || below(q, &real))
         {
             return Err(issue(
-                "Choose a destination outside the source or keep both for a duplicate file",
+                "One of the chosen items is inside another one. Choose it only once",
             ));
         }
-        if roots.iter().any(|(q, _): &(PathBuf, PathBuf)| {
-            below(&lower, &normalized(q)) || below(&normalized(q), &lower)
-        }) {
-            return Err(issue("Overlapping sources. Select each tree once."));
-        }
-        roots.push((p.clone(), target.join(name)));
-    }
-    if !test {
-        for (src, dst) in &roots {
-            for (p, _) in &roots {
-                if (p != src || src.is_dir()) && below(&normalized(p), &normalized(dst)) {
-                    return Err(issue("A target overlaps a selected source"));
+        let mut rel = PathBuf::from(name);
+        if !test {
+            if below(&root, &real) {
+                return Err(issue("A folder can't be copied into itself"));
+            }
+            let target = root.join(name);
+            if below(&target, &real) {
+                if moving {
+                    return Err(issue("It is already in this folder"));
+                }
+                // A copy beside the original gets the next free number.
+                rel = free_name(&target)?
+                    .file_name()
+                    .expect("always has a name")
+                    .into();
+            }
+            if !names.insert(fold(rel.as_os_str().encode_wide())) {
+                if job.conflict != Conflict::Both {
+                    return Err(issue(format!(
+                        "Two of the chosen items are called {}. Choose Keep both, or copy them one after the other",
+                        rel.display()
+                    )));
+                }
+                let mut n = 2;
+                let first = rel.clone();
+                loop {
+                    rel = numbered(&first, n);
+                    if names.insert(fold(rel.as_os_str().encode_wide())) {
+                        break;
+                    }
+                    n += 1;
                 }
             }
         }
+        roots.push((real, rel));
     }
-    for (src, dst) in &roots {
-        c.phase(src, "Scanning");
-        plan.walk(src.clone(), dst.clone())?;
+    for (src, rel) in &roots {
+        let target = root.join(rel);
+        if !test && roots.iter().any(|(p, _)| p != src && below(&target, p)) {
+            return Err(issue("The destination is one of the chosen items"));
+        }
+    }
+    let volume = if test { None } else { Some(Volume::of(&root)?) };
+    // On one drive a whole folder moves by changing its name.
+    let mut whole = vec![];
+    for (src, rel) in &roots {
+        c.phase(src, "Looking through");
+        if moving
+            && let Some(v) = &volume
+            && src.parent().is_some_and(|p| Volume::of(p).is_ok_and(|s| s.same(v)))
+            && fs::symlink_metadata(root.join(rel))
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            whole.push((src.clone(), rel.clone()));
+        } else {
+            plan.walk(src.clone(), rel.clone())?;
+        }
     }
     if !job.expected.is_empty() && plan.items.len() != 1 {
-        return Err(issue("An expected checksum requires exactly one file"));
+        return Err(issue("One checksum can only belong to one file"));
     }
-    plan.items
-        .sort_unstable_by_key(|i| std::cmp::Reverse(i.len));
     let mut resolved = job.clone();
-    if matches!(job.conflict, Conflict::Replace) {
-        return Err(issue("Replacement requires conflict review"));
-    }
-    if !test && matches!(job.conflict, Conflict::Ask | Conflict::Newer) {
+    let mut taken = vec![false; plan.items.len()];
+    if !test {
         let mut collisions = vec![];
-        for item in &mut plan.items {
-            c.checkpoint()?;
-            let existing = match fs::symlink_metadata(&item.dst) {
-                Ok(m) => m,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err),
-            };
-            plain(&existing)?;
-            if !existing.is_file() {
-                return Err(issue("A folder occupies the destination"));
-            }
-            // Capture metadata and identity from the same handle. A locked file
-            // can still be skipped or numbered, but cannot be approved for replacement.
-            let reviewed = open(&item.dst, false).ok();
-            let existing = match &reviewed {
-                Some(file) => file.metadata()?,
-                None => existing,
-            };
-            item.approved = Some((existing.len(), existing.last_write_time()));
-            item.approved_id = reviewed.as_ref().and_then(|f| identity(f).ok());
-            if !matches!(job.mode, Mode::Move) {
-                item.source_version = open(&item.src, false)
-                    .and_then(|file| SourceVersion::read(&file))
-                    .ok();
-            }
-            if matches!(job.conflict, Conflict::Newer) {
+        for (i, item) in plan.items.iter_mut().enumerate() {
+            if !plan.beside[i] {
                 continue;
             }
-            collisions.push(Collision {
-                source: item.src.clone(),
-                target: item.dst.clone(),
-                incoming: item.len,
-                existing: existing.len(),
-            });
-        }
-        resolved.conflict = if matches!(job.conflict, Conflict::Newer) {
-            Conflict::Newer
-        } else if collisions.is_empty() {
-            Conflict::Skip
-        } else {
             c.checkpoint()?;
-            c.phase(&target, "Waiting for a choice");
-            resolve.ok_or_else(|| issue("Conflict review required"))?(&collisions)?
-        };
-        if matches!(resolved.conflict, Conflict::Ask) {
-            return Err(issue("Stopped"));
+            let target = root.join(&item.rel);
+            match fs::symlink_metadata(&target) {
+                Ok(m) if m.is_file() => {
+                    taken[i] = true;
+                    if job.conflict == Conflict::Ask {
+                        // One in use can still be skipped or numbered.
+                        item.approved = open(&target, false).and_then(|f| Version::of(&f)).ok();
+                        collisions.push(Collision {
+                            source: item.src.clone(),
+                            target,
+                            incoming: item.len,
+                            existing: item.approved.map_or(m.len(), |v| v.size),
+                        });
+                    }
+                }
+                // Reported when its turn comes.
+                _ => (),
+            }
         }
-        if matches!(resolved.conflict, Conflict::Replace | Conflict::Newer)
-            && collisions.iter().any(|v| v.source == v.target)
-        {
-            return Err(issue("A file cannot replace itself. Choose Keep both."));
+        if job.conflict == Conflict::Ask {
+            resolved.conflict = if collisions.is_empty() {
+                Conflict::Skip
+            } else {
+                c.checkpoint()?;
+                c.phase(&root, "Waiting for your choice");
+                resolve.ok_or_else(|| issue("Files with these names are already there"))?(
+                    &collisions,
+                )?
+            };
+            if resolved.conflict == Conflict::Ask {
+                return Err(issue("Stopped"));
+            }
         }
     }
-    if matches!(resolved.conflict, Conflict::Replace | Conflict::Newer) && job.algorithm == "Off" {
-        return Err(issue("Choose verification before replacing files"));
-    }
-    if matches!(resolved.conflict, Conflict::Replace)
-        && plan
-            .items
-            .iter()
-            .any(|item| item.approved.is_some() && item.approved_id.is_none())
-    {
-        return Err(issue(
-            "Unable to identify a destination during review. Retry, skip or keep both.",
-        ));
+    let replacing = matches!(resolved.conflict, Conflict::Replace | Conflict::Newer);
+    if replacing && job.algorithm == "Off" {
+        return Err(issue("Files are only replaced by checked copies"));
     }
     c.checkpoint()?;
+    if let Some(v) = &volume
+        && let Some(free) = v.free
+    {
+        // Files on the destination's own drive only get another name.
+        let mut near = std::collections::HashMap::new();
+        let mut needed = 0;
+        for (item, taken) in plan.items.iter().zip(&taken) {
+            let folder = item.src.parent().unwrap_or(&item.src);
+            let renamed = moving
+                && *near
+                    .entry(folder)
+                    .or_insert_with(|| Volume::of(folder).is_ok_and(|s| s.same(v)));
+            if !renamed && !(*taken && resolved.conflict == Conflict::Skip) {
+                needed += round_up(item.len);
+            }
+        }
+        if needed > free {
+            return Err(issue(format!(
+                "There isn't enough room: {} needed, {} free. Nothing was copied",
+                size_text(needed),
+                size_text(free)
+            )));
+        }
+    }
     let job = &resolved;
-    let journal = if !test && !plan.items.is_empty() {
-        dir.map(|d| Journal::start(d, job, &plan.items, &target))
-            .transpose()?
-    } else {
-        None
+    plan.report();
+    let kept = kept_folder();
+    let items = plan.items.into_iter().enumerate().collect::<Vec<_>>();
+    let folders = plan.folders;
+    let journal = match dir {
+        Some(dir) if !test && !items.is_empty() => {
+            let head = Head {
+                format: journal::FORMAT,
+                job: job.clone(),
+                root: root.clone(),
+                volume: volume.as_ref().map_or(0, |v| v.serial),
+                kept: kept.clone(),
+            };
+            let plain = items.iter().map(|(_, i)| i.clone()).collect::<Vec<_>>();
+            Some(Journal::start(dir, head, &plain, &folders)?)
+        }
+        _ => None,
     };
-    let items: Vec<_> = plan.items.into_iter().enumerate().collect();
+    let ctx = Ctx::new(job, c, journal.as_ref(), root.clone(), kept)?;
     if let Some(t) = &c.timings {
         t.setup_ns
             .store(started.elapsed().as_nanos() as u64, Relaxed);
     }
-    dispatch(job, c, &items, journal.as_ref(), None)?;
+    move_whole(&ctx, &whole);
+    make_folders(&ctx, &folders);
+    dispatch(&ctx, &items)?;
+    finish(&ctx, &folders, &job.sources)?;
     if job.algorithm != "Off"
         && c.failed.load(Relaxed) == 0
         && c.skipped.load(Relaxed) == 0
+        && whole.is_empty()
         && !items.is_empty()
     {
         let base = if !test {
-            Some(target)
+            Some(root)
         } else if roots.len() == 1 && roots[0].0.is_dir() {
             Some(roots[0].0.clone())
         } else {
@@ -749,798 +909,72 @@ fn prepare(
     }
     Ok(started.elapsed())
 }
-
-fn tuned(kind: i32, verified: bool, available: usize) -> usize {
-    let target = match kind {
-        3 => 1,     // seek penalty
-        1 | 2 => 2, // remote or removable
-        4 | 5 if !verified => available,
-        5 => 4,
-        4 => 3,
-        _ => 2,
-    };
-    target.min(available)
+fn kept_folder() -> String {
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: fills our own structure.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!(
+        "Replaced files {:04}-{:02}-{:02} {:02}.{:02}.{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
-#[test]
-fn storage_policy() {
-    assert_eq!(tuned(1, true, 32), 2);
-    assert_eq!(tuned(3, true, 32), 1);
-    assert_eq!(tuned(5, true, 32), 4);
-    assert_eq!(tuned(5, false, 128), 128);
-    assert_eq!(tuned(5, true, 2), 2);
-}
-fn dispatch(
-    job: &Job,
-    c: &Control,
-    items: &[(usize, Item)],
-    journal: Option<&Journal>,
-    manifest: Option<&[String]>,
-) -> io::Result<()> {
-    let available = thread::available_parallelism().map_or(1, usize::from);
-    let workers = if job.workers != 0 {
-        job.workers
-    } else {
-        let mut n = available;
-        if !matches!(job.mode, Mode::Test) {
-            n = tuned(
-                unsafe { disk_kind(wide(&job.destination).as_ptr()) },
-                job.algorithm != "Off",
-                available,
-            );
+fn move_whole(ctx: &Ctx, whole: &[(PathBuf, PathBuf)]) {
+    for (src, rel) in whole {
+        if ctx.c.checkpoint().is_err() {
+            return;
         }
-        let mut seen = HashSet::new();
-        for p in &job.sources {
-            if seen.insert(p.components().next()) {
-                let drive = unsafe { disk_kind(wide(p).as_ptr()) };
-                n = n.min(tuned(drive, job.algorithm != "Off", available));
-            }
-        }
-        n
-    }
-    .min(items.len());
-    c.workers.store(workers, Relaxed);
-    let next = AtomicUsize::new(0);
-    let parallel = workers < available && job.workers != 1;
-    thread::scope(|scope| {
-        for launched in 0..workers {
-            if thread::Builder::new()
-                .spawn_scoped(scope, || {
-                    let mut buf = Vec::new();
-                    while c.checkpoint().is_ok() {
-                        let Some((i, item)) = items.get(next.fetch_add(1, Relaxed)) else {
-                            break;
-                        };
-                        let mut e = Entry {
-                            source: item.src.clone(),
-                            target: item.dst.clone(),
-                            size: item.len,
-                            status: String::new(),
-                            hash: String::new(),
-                            detail: String::new(),
-                        };
-                        let mut task = Task {
-                            expected: manifest.map_or(job.expected.as_str(), |hashes| &hashes[*i]),
-                            index: *i,
-                            modified: item.modified,
-                            source_version: item.source_version,
-                            approved: item.approved,
-                            approved_id: item.approved_id,
-                            journal,
-                            streams: vec![],
-                        };
-                        let result = process(job, c, &mut e, &mut buf, parallel, &mut task)
-                            .and_then(|_| {
-                                if task.journal.is_some() && e.status == "Verified" {
-                                    let proof = Proof {
-                                        hash: e.hash.clone(),
-                                        streams: std::mem::take(&mut task.streams),
-                                    };
-                                    let record = if matches!(job.conflict, Conflict::Skip) {
-                                        Event::Checked(*i, proof)
-                                    } else {
-                                        Event::CopyChecked(*i, e.target.clone(), proof)
-                                    };
-                                    task.save(record, false)
-                                } else {
-                                    task.save(Event::Finished(*i), false)
-                                }
-                            });
-                        if let Err(err) = result {
-                            e.status = "Failed".into();
-                            e.detail = format!("{err} {}", e.detail);
-                        }
-                        c.record(e);
-                    }
-                })
-                .is_err()
-            {
-                c.workers.store(launched, Relaxed);
-                if launched == 0 {
-                    return Err(issue("Windows could not start a worker"));
-                }
-                break;
-            }
-        }
-        Ok::<_, io::Error>(())
-    })?;
-    if let Some(reason) = c.safety_error.get() {
-        return Err(issue(reason.clone()));
-    }
-    c.checkpoint()?;
-    if c.failed.load(Relaxed) == 0
-        && let Some(j) = journal
-    {
-        j.record(Event::Closed, true)?
-    }
-    Ok(())
-}
-
-fn pump(
-    input: &mut File,
-    mut output: Option<&mut File>,
-    buf: &mut [u8],
-    alg: &str,
-    c: &Control,
-    counter: Option<&AtomicU64>,
-    parallel: bool,
-) -> io::Result<String> {
-    if parallel
-        && buf.len() >= 8 << 20
-        && (alg == "BLAKE3" || alg == "Off")
-        && let Some(counter) = counter
-    {
-        return pipeline(input, output, buf, alg, c, counter);
-    }
-    let mut digest = (alg != "Off").then(|| hasher(alg, parallel));
-    loop {
-        c.checkpoint()?;
-        let n = input.read(buf)?;
-        if n == 0 {
-            break;
-        }
-        if let Some(ref mut h) = digest {
-            h.update(&buf[..n])
-        }
-        if let Some(ref mut out) = output {
-            out.write_all(&buf[..n])?
-        }
-        if let Some(t) = counter {
-            t.fetch_add(n as u64, Relaxed);
-        }
-    }
-    Ok(digest.map_or_else(String::new, |h| h.finish()))
-}
-
-// Keep reads in flight while the previous block is hashed and written.
-// The fixed pool provides back-pressure even on slow or disconnected targets.
-fn pipeline(
-    src: &mut File,
-    mut dst: Option<&mut File>,
-    first: &mut [u8],
-    alg: &str,
-    c: &Control,
-    count: &AtomicU64,
-) -> io::Result<String> {
-    use std::sync::mpsc::sync_channel;
-    let mut digest = (alg != "Off").then(|| hasher(alg, true));
-    // Borrow the worker's existing block. The scoped reader returns both
-    // mutable slices before this call ends, including on cancellation.
-    let mut spare = Vec::new();
-    spare
-        .try_reserve_exact(first.len())
-        .map_err(|_| issue("Insufficient pipeline memory"))?;
-    spare.resize(first.len(), 0u8);
-    thread::scope(|scope| {
-        let (recycle, pool) = sync_channel(2);
-        let (send, recv) = sync_channel(1);
-        recycle.send(first).unwrap();
-        recycle.send(spare.as_mut_slice()).unwrap();
-        let reader = thread::Builder::new().spawn_scoped(scope, move || -> io::Result<()> {
-            while let Ok(block) = pool.recv() {
-                c.checkpoint()?;
-                let n = src.read(block)?;
-                if n == 0 || send.send((block, n)).is_err() {
-                    break;
-                }
-            }
-            Ok(())
-        })?;
-        let result = (|| -> io::Result<()> {
-            for (block, n) in recv.iter() {
-                c.checkpoint()?;
-                if let Some(h) = digest.as_mut() {
-                    h.update(&block[..n])
-                }
-                if let Some(out) = dst.as_mut() {
-                    out.write_all(&block[..n])?
-                }
-                count.fetch_add(n as u64, Relaxed);
-                let _ = recycle.send(block);
-            }
-            Ok(())
-        })();
-        drop(recv);
-        drop(recycle);
-        let read = reader
-            .join()
-            .map_err(|_| issue("Read worker interrupted"))?;
-        result?;
-        read?;
-        Ok(digest.map_or_else(String::new, |h| h.finish()))
-    })
-}
-fn compare(a: &str, b: &str) -> io::Result<()> {
-    if !a.eq_ignore_ascii_case(b) {
-        return Err(issue(format!("Checksum mismatch. Expected {a}, read {b}")));
-    }
-    Ok(())
-}
-fn create(p: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .access_mode(0xC0000000 | DELETE)
-        .write(true)
-        .share_mode(FILE_SHARE_READ)
-        .create_new(true)
-        .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
-        .open(p)
-}
-struct Task<'a> {
-    expected: &'a str,
-    index: usize,
-    modified: u64,
-    source_version: Option<SourceVersion>,
-    approved: Option<(u64, u64)>,
-    approved_id: Option<(u64, u32)>,
-    journal: Option<&'a Journal>,
-    streams: Vec<(String, String)>,
-}
-impl Task<'_> {
-    fn state(&self) -> Option<&State> {
-        self.journal?.states.get(&self.index)
-    }
-    fn save(&self, event: Event, durable: bool) -> io::Result<()> {
-        if let Some(j) = self.journal {
-            j.record(event, durable)?
-        }
-        Ok(())
-    }
-}
-fn identity(file: &File) -> io::Result<(u64, u32)> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    checked_identity(info)
-}
-fn checked_identity(info: BY_HANDLE_FILE_INFORMATION) -> io::Result<(u64, u32)> {
-    if info.nNumberOfLinks != 1 {
-        return Err(issue("Expected exactly one hard link to the file"));
-    }
-    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
-        return Err(issue("Windows did not supply a file ID"));
-    }
-    Ok((
-        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-        info.dwVolumeSerialNumber,
-    ))
-}
-#[test]
-fn require_exclusive_partial() {
-    let mut info = BY_HANDLE_FILE_INFORMATION {
-        nNumberOfLinks: 2,
-        nFileIndexLow: 1,
-        ..Default::default()
-    };
-    assert!(checked_identity(info).is_err());
-    info.nNumberOfLinks = 1;
-    info.nFileIndexLow = 0;
-    assert!(checked_identity(info).is_err());
-    info.nFileIndexLow = 1;
-    assert!(checked_identity(info).is_ok());
-}
-fn sibling(path: &Path, original: &Path, tag: &str) -> io::Result<()> {
-    if path.parent() != original.parent()
-        || path == original
-        || !path.to_string_lossy().ends_with(tag)
-    {
-        return Err(issue("Invalid recovery file path"));
-    }
-    Ok(())
-}
-fn stage(task: &Task, e: &Entry) -> io::Result<(PathBuf, File, u64)> {
-    if let Some((p, id, volume)) = task.state().and_then(|s| s.partial.as_ref()) {
-        sibling(p, &e.target, "-partial")?;
-        if p.try_exists()? {
-            let f = OpenOptions::new()
-                .access_mode(0xC0000000 | DELETE)
-                .write(true)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
-                .open(p)?;
-            let meta = f.metadata()?;
-            plain(&meta)?;
-            if identity(&f)? != (*id, *volume) || meta.len() > e.size {
-                return Err(issue(
-                    "The partial file changed identity or grew unexpectedly",
-                ));
-            }
-            if streams(p)?.is_empty() {
-                return Ok((p.clone(), f, meta.len()));
-            }
-            // An interrupted named stream must not be trusted or overwritten.
-        }
-    }
-    let p = unique(&e.target, "partial");
-    let f = create(&p)?;
-    if task.journal.is_some() && e.size >= 1 << 20 {
-        let (id, volume) = identity(&f)?;
-        task.save(Event::Partial(task.index, p.clone(), id, volume), true)?;
-    }
-    Ok((p, f, 0))
-}
-
-fn resume_data(
-    src: &mut File,
-    out: &mut File,
-    buf: &mut [u8],
-    length: u64,
-    alg: &str,
-    c: &Control,
-    parallel: bool,
-) -> io::Result<String> {
-    let mut remaining = length;
-    let mut temp = vec![0; buf.len()];
-    let mut hash = hasher(alg, parallel);
-    while remaining > 0 {
-        c.checkpoint()?;
-        let n = remaining.min(buf.len() as u64) as usize;
-        src.read_exact(&mut buf[..n])?;
-        out.read_exact(&mut temp[..n])?;
-        if buf[..n] != temp[..n] {
-            return Err(issue(
-                "Saved bytes differ from source. Partial left untouched.",
-            ));
-        }
-        hash.update(&buf[..n]);
-        remaining -= n as u64;
-    }
-    c.reused.fetch_add(length, Relaxed);
-    c.bytes.fetch_add(length, Relaxed);
-    loop {
-        c.checkpoint()?;
-        let n = src.read(buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-        out.write_all(&buf[..n])?;
-        c.bytes.fetch_add(n as u64, Relaxed);
-    }
-    Ok(hash.finish())
-}
-// Keep the original handle open while checking each name after publication.
-fn check_publication(path: &Path, writer: &File, size: u64) -> io::Result<()> {
-    let visible = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let meta = visible.metadata()?;
-    plain(&meta)?;
-    if meta.len() != size || identity(&visible)? != identity(writer)? {
-        return Err(issue("File identity or size changed"));
-    }
-    Ok(())
-}
-fn confirm_name(c: &Control, role: &str, path: &Path, handle: &File, size: u64) -> io::Result<()> {
-    check_publication(path, handle, size).map_err(|err| {
-        c.stop_for_safety(format!(
-            "Cannot confirm {role} at {}. Keep all versions and inspect the file report. {err}",
-            path.display()
-        ))
-    })
-}
-// Read the previous version through the same handle that will be renamed.
-// A failure to read any named stream leaves the existing destination intact.
-fn previous_proof(
-    path: &Path,
-    file: &mut File,
-    alg: &str,
-    c: &Control,
-    buf: &mut [u8],
-) -> io::Result<Proof> {
-    c.phase(path, "Checking previous version");
-    file.rewind()?;
-    let hash = pump(file, None, buf, alg, c, None, false)?;
-    let mut digests = vec![];
-    let mut names = streams(path)?;
-    names.sort_unstable();
-    for name in names {
-        let mut stream = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
-            .open(stream_path(path, &name))?;
-        plain(&stream.metadata()?)?;
-        digests.push((name, pump(&mut stream, None, buf, alg, c, None, false)?));
-    }
-    Ok(Proof {
-        hash,
-        streams: digests,
-    })
-}
-fn process(
-    job: &Job,
-    c: &Control,
-    e: &mut Entry,
-    buf: &mut Vec<u8>,
-    parallel: bool,
-    task: &mut Task,
-) -> io::Result<()> {
-    let moving = matches!(job.mode, Mode::Move);
-    let test = matches!(job.mode, Mode::Test);
-    let alg = &job.algorithm;
-    if let Some(s) = task.state() {
-        if s.published.is_some() {
-            return Err(issue("Previously published file requires review"));
-        }
-        if let Some(previous) = &s.previous {
-            sibling(previous, &e.target, "-previous")?;
-            if previous.try_exists()? {
-                if e.target.try_exists()? {
-                    return Err(issue(format!(
-                        "Replacement may have completed. Review {}",
-                        previous.display()
-                    )));
-                }
-                let (length, expected) = s.previous_proof.as_ref().ok_or_else(|| {
-                    issue("No saved checksum for the previous version. Leave the backup in place.")
-                })?;
-                let mut backup = open(previous, true)?;
-                let mut scratch = vec![0; 1 << 20];
-                if backup.metadata()?.len() != *length
-                    || previous_proof(previous, &mut backup, alg, c, &mut scratch)? != *expected
-                {
-                    return Err(issue(format!(
-                        "Previous version changed. Inspect {}",
-                        previous.display()
-                    )));
-                }
-                c.checkpoint()?;
-                rename(&backup, &e.target)?;
-                confirm_name(c, "recovered version", &e.target, &backup, *length)?;
-            } else if !e.target.try_exists()? {
-                return Err(issue(format!(
-                    "Destination and previous version are missing. Inspect {}",
-                    previous.display()
-                )));
-            }
-        }
-    }
-    let mut src = open(&e.source, moving)?;
-    let m = src.metadata()?;
-    if moving {
-        // Decline linked or unidentified sources before publishing anything.
-        identity(&src)?;
-    }
-    if m.len() != e.size || m.last_write_time() != task.modified {
-        return Err(issue("Source size or modification time changed since scan"));
-    }
-    if !test && e.target.try_exists()? {
-        let other = fs::symlink_metadata(&e.target)?;
-        plain(&other)?;
-        if !other.is_file() {
-            return Err(issue("A folder occupies the destination"));
-        }
-        if matches!(job.conflict, Conflict::Skip)
-            || matches!(job.conflict, Conflict::Newer) && other.modified()? >= m.modified()?
-        {
-            e.status = "Skipped".into();
-            e.detail = "Destination already exists".into();
-            return Ok(());
-        }
-    }
-    // A path can be replaced while the conflict dialog is open, even with
-    // identical size and last-write time. Check the handle we will actually use.
-    if moving || task.approved.is_some() || task.source_version.is_some() {
-        let scanned = task.source_version.ok_or_else(|| {
-            issue("No saved source identity. Review both files and start a new transfer.")
-        })?;
-        if SourceVersion::read(&src)? != scanned {
-            return Err(issue(
-                "Source changed since scan. Review the files and start a new transfer.",
-            ));
-        }
-    }
-    // Small and medium files can hash concurrently across file workers.
-    // Avoid scheduling every 1 MiB block onto a second thread pool too.
-    let single_worker = c.workers.load(Relaxed) == 1;
-    let parallel = parallel && (single_worker || e.size >= 32 << 20);
-    let chunk = if parallel && e.size >= 32 << 20 && single_worker {
-        8 << 20
-    } else {
-        (e.size.clamp(8192, 1 << 20) as usize).next_power_of_two()
-    };
-    if buf.len() < chunk {
-        buf.try_reserve_exact(chunk - buf.len())
-            .map_err(|_| issue("Insufficient worker memory"))?;
-        buf.resize(chunk, 0)
-    }
-    let buf = &mut buf[..chunk];
-    c.phase(&e.source, if test { "Testing" } else { "Copying" });
-    if test {
-        e.target = PathBuf::new();
-        e.hash = pump(&mut src, None, buf, alg, c, Some(&c.bytes), parallel)?;
-        if !task.expected.is_empty() {
-            compare(task.expected, &e.hash)?;
-            e.status = "Matched".into()
-        } else {
-            e.status = "Hashed".into()
-        }
-        return Ok(());
-    }
-    let (part, mut out, reused) = stage(task, e)?;
-    e.detail = format!("Unpublished file retained at {}", part.display());
-    e.hash = c.measure(
-        |t| &t.copy_ns,
-        || {
-            if reused > 0 {
-                c.phase(&e.source, "Checking saved bytes");
-                resume_data(&mut src, &mut out, buf, reused, alg, c, parallel)
-            } else {
-                pump(
-                    &mut src,
-                    Some(&mut out),
-                    buf,
-                    alg,
-                    c,
-                    Some(&c.bytes),
-                    parallel,
-                )
-            }
-        },
-    )?;
-    if out.metadata()?.len() != e.size {
-        return Err(issue("Length mismatch"));
-    }
-    // Preserve named streams (including Mark of the Web). Refuse publication
-    // when the destination cannot store them.
-    let names = if !moving
-        && matches!(job.conflict, Conflict::Skip | Conflict::Both)
-        && only_default_stream(&src, e.size)
-    {
-        Vec::new()
-    } else {
-        streams(&e.source)?
-    };
-    for name in names {
-        let mut from = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .open(stream_path(&e.source, &name))?;
-        let mut to = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .open(stream_path(&part, &name))?;
-        let digest = c.measure(
-            |t| &t.copy_ns,
-            || pump(&mut from, Some(&mut to), buf, alg, c, None, parallel),
-        )?;
-        c.measure(|t| &t.flush_ns, || to.sync_all())?;
-        if alg != "Off" {
-            c.measure(
-                |t| &t.verify_ns,
-                || {
-                    to.rewind()?;
-                    compare(&digest, &pump(&mut to, None, buf, alg, c, None, parallel)?)
-                },
-            )?;
-            if task.journal.is_some() {
-                task.streams.push((name, digest));
-            }
-        }
-    }
-    if alg != "Off" {
-        c.phase(&e.source, "Verifying");
-        #[cfg(test)]
-        if c.corrupt_before_readback.load(Relaxed) {
-            out.rewind()?;
-            out.write_all(b"!")?;
-        }
-        #[cfg(test)]
-        if matches!(c.fault, Some(replacement_tests::Fault::DiskFull)) {
-            return Err(io::Error::from_raw_os_error(112));
-        }
-        c.measure(|t| &t.flush_ns, || out.sync_all())?;
-        c.measure(
-            |t| &t.verify_ns,
-            || {
-                out.rewind()?;
-                let actual = pump(&mut out, None, buf, alg, c, Some(&c.checked), parallel)?;
-                compare(&e.hash, &actual)
-            },
-        )?;
-    }
-    out.set_times(
-        FileTimes::new()
-            .set_created(m.created()?)
-            .set_modified(m.modified()?),
-    )?;
-    if m.permissions().readonly() {
-        out.set_permissions(m.permissions())?
-    }
-    c.checkpoint()?;
-    let mut backup = None;
-    let replacing =
-        matches!(job.conflict, Conflict::Newer | Conflict::Replace) && e.target.try_exists()?;
-    if matches!(job.conflict, Conflict::Replace | Conflict::Newer)
-        && task.approved.is_some()
-        && !replacing
-    {
-        return Err(issue(
-            "Reviewed destination disappeared. Inspect the folder before retrying.",
-        ));
-    }
-    if replacing {
-        let mut old = open(&e.target, true)?;
-        let meta = old.metadata()?;
-        if task.approved != Some((meta.len(), meta.last_write_time()))
-            || task.approved_id != Some(identity(&old)?)
-        {
-            return Err(issue(
-                "Destination changed after review. Existing file kept.",
-            ));
-        }
-        if matches!(job.conflict, Conflict::Newer) && meta.modified()? >= m.modified()? {
-            return Err(issue("Destination changed during transfer"));
-        }
-        let save = unique(&e.target, "previous");
-        let record = if task.journal.is_some() && alg != "Off" {
-            let proof = previous_proof(&e.target, &mut old, alg, c, buf)?;
-            if let Some(state) = task.state()
-                && state.previous.is_some()
-                && !state
-                    .previous_proof
-                    .as_ref()
-                    .is_some_and(|(len, expected)| *len == meta.len() && expected == &proof)
-            {
-                return Err(issue(
-                    "Cannot confirm the previous version after interruption. Inspect both paths before retrying.",
-                ));
-            }
-            Event::Backup(task.index, save.clone(), meta.len(), proof)
-        } else {
-            Event::Swap(task.index, save.clone())
+        ctx.c.count.fetch_add(1, Relaxed);
+        let target = ctx.root.join(rel);
+        let result = OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(src)
+            .and_then(|f| {
+                let m = f.metadata()?;
+                plain(&m)?;
+                rename(&f, &target)?;
+                Ok(m)
+            });
+        let (status, size, detail) = match result {
+            Ok(m) => (
+                "Moved",
+                if m.is_file() { m.len() } else { 0 },
+                "Moved in one step, nothing had to be copied.".to_owned(),
+            ),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => (
+                "Failed",
+                0,
+                "Something in it is open in another program. It was left where it is".into(),
+            ),
+            Err(e) => ("Failed", 0, explain(&e)),
         };
-        task.save(record, true)?;
-        c.checkpoint()?;
-        rename(&old, &save)?;
-        confirm_name(c, "previous version", &save, &old, meta.len())?;
-        #[cfg(test)]
-        if matches!(c.fault, Some(replacement_tests::Fault::Interrupted)) {
-            return Err(issue("Simulated interruption after backup"));
-        }
-        backup = Some((old, save, meta.len()));
+        ctx.c.record(Entry {
+            source: src.clone(),
+            target,
+            size,
+            status: status.into(),
+            hash: String::new(),
+            detail,
+        });
     }
-    let base = e.target.clone();
-    let mut number = 2;
-    loop {
-        let publish = |f: &File| {
-            #[cfg(test)]
-            if matches!(c.fault, Some(replacement_tests::Fault::Offline))
-                || (matches!(c.fault, Some(replacement_tests::Fault::Disconnected))
-                    && std::ptr::eq(f, &out))
-            {
-                return Err(io::Error::from_raw_os_error(1167));
-            }
-            rename(f, &e.target)
-        };
-        match publish(&out) {
-            Ok(()) => break,
-            Err(err)
-                if matches!(job.conflict, Conflict::Both)
-                    && matches!(err.raw_os_error(), Some(80 | 183)) =>
-            {
-                e.target = numbered(&base, number);
-                number += 1;
-            }
-            Err(err) => {
-                if let Some((old, save, len)) = &backup {
-                    if publish(old).is_err() {
-                        e.detail
-                            .push_str(&format!(" Previous version at {}", save.display()))
-                    } else {
-                        confirm_name(c, "restored version", &e.target, old, *len)?;
-                    }
-                }
-                return Err(err);
-            }
-        }
-    }
-    e.detail = backup.as_ref().map_or_else(String::new, |(_, p, _)| {
-        format!("Previous version at {}", p.display())
-    });
-    e.status = if alg == "Off" { "Copied" } else { "Verified" }.into();
-    if moving {
-        let save = unique(&e.source, "moved");
-        if task.journal.is_some() {
-            // Flush the checksum, stream digests and both actual paths together
-            // before touching the source. A crash cannot leave a size-only proof.
-            let proof = Proof {
-                hash: e.hash.clone(),
-                streams: std::mem::take(&mut task.streams),
-            };
-            task.save(
-                Event::MoveReady(task.index, e.target.clone(), save.clone(), proof),
-                true,
-            )?;
-        }
-        c.checkpoint()?;
-        confirm_name(c, "move destination", &e.target, &out, e.size)?;
-        if let Some((old, path, len)) = &backup {
-            confirm_name(c, "previous version", path, old, *len)?;
-        }
-        if c.is_stopped() {
-            return Err(issue("Stopped before the source rename"));
-        }
-        rename(&src, &save)
-            .map_err(|err| issue(format!("Copy verified. Source left in place. {err}")))?;
-        e.detail
-            .push_str(&format!(" Original retained at {}", save.display()));
-        confirm_name(c, "retained original", &save, &src, e.size)?;
-        confirm_name(c, "move destination", &e.target, &out, e.size)?;
-        e.status = "Moved".into();
-    } else if let Some((old, path, len)) = &backup {
-        confirm_name(c, "replacement", &e.target, &out, e.size)?;
-        confirm_name(c, "previous version", path, old, *len)?;
-    } else if alg == "Off"
-        && matches!(
-            job.conflict,
-            Conflict::Both | Conflict::Newer | Conflict::Replace
-        )
-    {
-        task.save(Event::Published(task.index, e.target.clone(), None), false)?;
-    }
-    Ok(())
 }
-
-#[cfg(test)]
-#[test]
-fn corrupt_staging_does_not_replace_or_move() {
-    let root = PathBuf::from("local").join(format!(
-        "fault-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let dst = root.join("out");
-    fs::create_dir_all(&dst).unwrap();
-    let src = root.join("file");
-    let old = dst.join("file");
-    fs::write(&src, b"new").unwrap();
-    fs::write(&old, b"old").unwrap();
-    File::options()
-        .write(true)
-        .open(&old)
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH)
-        .unwrap();
-    let j = Job {
-        sources: vec![src.clone()],
-        destination: dst,
-        mode: Mode::Move,
-        conflict: Conflict::Newer,
-        algorithm: "BLAKE3".into(),
-        workers: 0,
-        expected: String::new(),
-    };
-    let c = Control::default();
-    c.corrupt_before_readback.store(true, Relaxed);
-    run(&j, &c).unwrap();
-    assert!(c.log.lock().unwrap()[0].detail.contains("mismatch"));
-    assert_eq!(fs::read(&src).unwrap(), b"new");
-    assert_eq!(fs::read(&old).unwrap(), b"old");
+/// Makes the folders. One that can't be made shows in the files that go there.
+fn make_folders(ctx: &Ctx, folders: &[Folder]) {
+    for f in folders.iter().filter(|f| f.new) {
+        let path = ctx.root.join(&f.rel);
+        if let Err(e) = fs::create_dir(&path)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            ctx.c.count.fetch_add(1, Relaxed);
+            ctx.c.record(Entry {
+                source: f.src.clone(),
+                target: path,
+                size: 0,
+                status: "Failed".into(),
+                hash: String::new(),
+                detail: format!("The folder couldn't be made. {}", explain(&e)),
+            });
+        }
+    }
 }

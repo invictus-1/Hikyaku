@@ -12,6 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native/updates.cpp");
     println!("cargo:rerun-if-changed=native/volume.cpp");
     println!("cargo:rerun-if-changed=native/bench.cpp");
+    println!("cargo:rerun-if-changed=native/recycle.cpp");
     println!("cargo:rerun-if-changed=assets/hikyaku.ico");
     cc::Build::new()
         .cpp(true)
@@ -19,6 +20,9 @@ fn main() {
         .file("native/updates.cpp")
         .file("native/volume.cpp")
         .file("native/bench.cpp")
+        .file("native/recycle.cpp")
+        .flag("/EHsc")
+        .flag("/guard:cf")
         .flag("/std:c++17")
         .compile("native");
     for lib in [
