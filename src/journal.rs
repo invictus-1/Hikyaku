@@ -52,6 +52,8 @@ pub(super) struct State {
 }
 pub(super) struct Journal {
     writer: Mutex<Writer>,
+    /// Ends the names of this transfer's unfinished copies.
+    pub mark: String,
     pub states: HashMap<usize, State>,
 }
 struct Writer {
@@ -93,12 +95,14 @@ impl Journal {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        let id = format!("{stamp}-{}.job", std::process::id());
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .share_mode(FILE_SHARE_READ)
-            .open(dir.join(format!("{stamp}-{}.job", std::process::id())))?;
+            .open(dir.join(&id))?;
         let journal = Self {
+            mark: mark(&id),
             writer: Mutex::new(Writer { file, good: 0 }),
             states: HashMap::new(),
         };
@@ -153,6 +157,7 @@ impl Journal {
                     file,
                     good: saved.good,
                 }),
+                mark: mark(&path.file_name().unwrap_or_default().to_string_lossy()),
                 states: std::mem::take(&mut saved.states),
             },
             saved,
@@ -433,30 +438,45 @@ pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
     plain(&file.metadata()?)?;
     if let Ok(saved) = read(&mut file)
         && !saved.closed
+        && let Ok(root) = locate(&saved.head)
     {
-        for (i, state) in &saved.states {
-            if state.done.is_none()
-                && let Some((part, id)) = &state.partial
-            {
-                remove_partial(&saved, *i, part, id);
-            }
-        }
+        sweep(&root, &mark(id), &saved.items, &saved.states, false);
     }
     remove(&file)
 }
-/// Only a file that is ours in every respect.
-fn remove_partial(saved: &Saved, index: usize, part: &Path, id: &Identity) {
-    let target = saved.head.root.join(&saved.items[index].rel);
-    let ours = part.parent() == target.parent()
-        && part
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.contains(".hikyaku-") && n.ends_with("-partial"));
-    if ours
-        && let Ok(file) = open(part, true)
-        && Identity::of(&file).is_ok_and(|now| now == *id && id.file.is_some())
-    {
-        let _ = remove(&file);
+/// Every unfinished copy carries the mark of its transfer in its name.
+fn mark(id: &str) -> String {
+    format!("{}-partial", &blake3::hash(id.as_bytes()).to_hex()[..16])
+}
+/// Removes the unfinished copies of one transfer. `keep` can still be continued.
+fn sweep(root: &Path, mark: &str, items: &[Item], states: &HashMap<usize, State>, keep: bool) {
+    let kept = states
+        .values()
+        .filter(|s| keep && s.done.is_none())
+        .filter_map(|s| s.partial.as_ref()?.0.file_name())
+        .collect::<HashSet<_>>();
+    // Also where everything is done: it may have been copied a second time.
+    let places = items
+        .iter()
+        .filter_map(|i| i.rel.parent())
+        .collect::<HashSet<_>>();
+    for place in places {
+        for e in fs::read_dir(root.join(place))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = e.file_name();
+            let text = name.to_string_lossy();
+            let ours = text.contains(".hikyaku-") && text.ends_with(mark);
+            if ours
+                && !kept.contains(name.as_os_str())
+                && let Ok(file) = open(&e.path(), true)
+                && file.metadata().is_ok_and(|m| plain(&m).is_ok())
+            {
+                let _ = remove(&file);
+            }
+        }
     }
 }
 
@@ -512,6 +532,13 @@ fn resume_record(
     let mut ctx = Ctx::new(&job, c, Some(&journal), root, saved.head.kept.clone())?;
     ctx.resumed = true;
     make_folders(&ctx, &saved.folders);
+    sweep(
+        &ctx.root,
+        &journal.mark,
+        &saved.items,
+        &journal.states,
+        true,
+    );
     let moving = matches!(job.mode, Mode::Move);
     let mut remaining = vec![];
     let mut again = vec![];

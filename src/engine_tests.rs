@@ -424,6 +424,20 @@ fn interrupted(p: &Place, at: u64) {
         assert_eq!(t.join().unwrap().unwrap_err().to_string(), "Stopped");
     });
 }
+/// What a killed program leaves behind without a word about it in the record:
+/// one of this transfer, and one of another.
+fn strays(p: &Place) -> PathBuf {
+    let part = p.found().pop().unwrap().0;
+    let mark = part.rsplit('-').nth(1).unwrap();
+    fs::write(
+        p.out(&format!("small.bin.hikyaku-1-1-{mark}-partial")),
+        b"sm",
+    )
+    .unwrap();
+    let other = p.out("small.bin.hikyaku-1-1-0123456789abcdef-partial");
+    fs::write(&other, b"sm").unwrap();
+    other
+}
 #[test]
 fn an_interrupted_large_file_goes_on_and_heals() {
     let p = place("resume");
@@ -442,10 +456,12 @@ fn an_interrupted_large_file_goes_on_and_heals() {
     file.seek_write(&[0; 5000], 4096 * 3).unwrap();
     file.seek_write(&[7; 100], BLOCK as u64 * 5 + 9).unwrap();
     drop(file);
+    let other = strays(&p);
     let id = pending(&p.jobs).unwrap()[0].id().to_owned();
     let c = Control::default();
     resume(&p.jobs, &id, &c).unwrap();
     clean(&c);
+    fs::remove_file(other).unwrap();
     assert!(c.reused.load(Relaxed) >= BLOCK as u64 * 10);
     assert_eq!(fs::read(p.out("large.bin")).unwrap(), bytes);
     assert_eq!(fs::read(p.out("small.bin")).unwrap(), b"small");
@@ -458,8 +474,10 @@ fn a_forgotten_transfer_leaves_only_whole_files() {
     p.file("large.bin", &data(BLOCK * 60, 3));
     interrupted(&p, BLOCK as u64 * 10);
     assert_eq!(p.found().len(), 1);
+    let other = strays(&p);
     let id = pending(&p.jobs).unwrap()[0].id().to_owned();
     forget(&p.jobs, &id).unwrap();
+    fs::remove_file(other).unwrap();
     assert!(p.found().is_empty());
     assert!(pending(&p.jobs).unwrap().is_empty());
     assert!(forget(&p.jobs, "../x.job").is_err());

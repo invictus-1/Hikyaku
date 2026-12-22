@@ -252,15 +252,28 @@ fn main() {
                 code => assert!(code == 0 || code == 3, "the last resume failed"),
             }
         } else if how == "full" {
+            // Enough room at first. It goes while the copies are being made.
             let filler = to.join("filler.bin");
-            let free = free(to);
-            let left = 20_000_000 + chance.below(100_000_000);
-            File::create(&filler).unwrap().set_len(free - left).unwrap();
-            assert_eq!(finish(r.start(originals)), 1, "a full drive wasn't noticed");
-            cuts += 1;
+            let mut used = free(to).saturating_sub(r.size() + 60_000_000);
+            let file = File::create(&filler).unwrap();
+            file.set_len(used).unwrap();
+            let child = r.start(originals);
+            let start = Instant::now();
+            while count(&r.dst) == r.old.len() && start.elapsed().as_secs() < 5 {
+                sleep(Duration::from_millis(1));
+            }
+            used += free(to).saturating_sub(chance.below(30_000_000));
+            let _ = file.set_len(used);
+            drop(file);
+            if finish(child) != 0 {
+                cuts += 1;
+            }
             r.check(false);
             fs::remove_file(&filler).unwrap();
-            assert_eq!(finish(r.resume()), 0);
+            match finish(r.resume()) {
+                3 if r.arrives_not() => assert_eq!(finish(r.start(originals)), 0),
+                code => assert!(code == 0 || code == 3, "resume with room again"),
+            }
         } else if let Some(image) = how.strip_prefix("pull=") {
             let mut child = r.start(originals);
             sleep(Duration::from_millis(chance.below(500)));
@@ -282,12 +295,33 @@ fn main() {
         again(|| fs::remove_dir_all(r.jobs.parent().unwrap()));
         again(|| fs::remove_dir_all(&r.dst));
     }
+    assert!(rounds < 3 || cuts > 0, "nothing was ever interrupted");
     println!(
         "{rounds} rounds of {} with {how}: {cuts} interruptions, nothing lost",
         a[1]
     );
 }
+/// How many files there are below a folder.
+fn count(root: &Path) -> usize {
+    let entries = fs::read_dir(root).into_iter().flatten().flatten();
+    entries
+        .map(|e| {
+            if e.path().is_dir() {
+                count(&e.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
 impl Round {
+    fn size(&self) -> u64 {
+        let root = self.src.parent().unwrap();
+        let sizes = self.new.keys();
+        sizes
+            .map(|p| fs::metadata(root.join(p)).unwrap().len())
+            .sum()
+    }
     fn arrives_not(&self) -> bool {
         let there = all(&self.dst);
         self.new

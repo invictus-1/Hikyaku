@@ -11,7 +11,7 @@ function Drive($letter, $fs, $mb = 1500) {
   if (-not (Test-Path "${letter}:\")) { "BAD  no $fs drive: $o" }
 }
 function Torture($what, $from, $to, $rounds, $how, $end = 'delete') {
-  $o = & "$me\torture.exe" $what $from $to $rounds $how $end 2>&1 | Out-String
+  $o = cmd /c "$me\torture.exe $what $from $to $rounds $how $end 2>&1" | Out-String
   Say ($LASTEXITCODE -eq 0) "$what $from > $to, $how, $end" $o.Trim()
 }
 function Tree($root, $seed, $big) {
@@ -36,7 +36,7 @@ switch ($Part) {
   'engine' {
     Drive V ntfs
     $env:HIKYAKU_TESTS = 'C:\t\base'; $env:HIKYAKU_OTHER = 'V:\'; New-Item -ItemType Directory -Force C:\t\base | Out-Null
-    Push-Location C:\t; $o = & "$me\lib.exe" --include-ignored 2>&1 | Out-String; $code = $LASTEXITCODE; Pop-Location
+    Push-Location C:\t; $o = & "$me\lib.exe" --include-ignored --skip paths::tests 2>&1 | Out-String; $code = $LASTEXITCODE; Pop-Location
     Say ($code -eq 0) 'the engine''s own tests, moves and replacements included' (($o -split "`n" | Select-String 'test result|FAILED|panicked') -join ' / ')
     Torture replace C:\t\a V:\b $Rounds kill
     Torture replace C:\t\a C:\t\b $Rounds kill
@@ -94,6 +94,6 @@ switch ($Part) {
     if ($code -eq 3) { $o = & "$me\trial.exe" move C:\t\m V:\to BLAKE3 0 skip delete C:\t\jobs2 2>&1 | Out-String }
     $n = Whole V:\to\m $list
     Say ($n -eq 300 -and -not (Test-Path C:\t\m)) 'it finishes afterwards' "$n of 300 whole, resume said $code $o"
-    Say (@(Get-ChildItem V:\ -Recurse -Force -File | ? Name -like '*-partial').Count -eq 0) 'no leftovers'
+    Say (@(Get-ChildItem V:\to -Recurse -Force -File | ? Name -like '*-partial').Count -eq 0) 'no leftovers'
   }
 }

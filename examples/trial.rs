@@ -26,18 +26,21 @@ fn main() {
     if a[1] == "resume" {
         let dir = Path::new(&a[2]);
         let c = Control::default();
-        let Some(open) = pending(dir).expect("records").pop() else {
+        // One that was cut before its plan was written has done nothing yet.
+        let open = pending(dir).expect("records");
+        let Some(open) = open.iter().find(|p| matches!(p, Pending::Ready { .. })) else {
             std::process::exit(3);
         };
         let result = resume(dir, open.id(), &c);
         let log = c.log.lock().unwrap();
         let problem = log.iter().find(|e| e.status == "Failed");
+        let refused = result.is_err();
         println!(
             "{:?} {:?}",
             result.err(),
             problem.map(|e| (&e.source, &e.detail))
         );
-        std::process::exit(i32::from(c.failed.load(Relaxed) > 0));
+        std::process::exit(i32::from(refused || c.failed.load(Relaxed) > 0));
     }
     let word = |i: usize, or: &str| a.get(i).map_or(or, String::as_str).to_owned();
     let quoted = |s: String| format!("\"{s}\"");
@@ -59,6 +62,7 @@ fn main() {
     };
     let seconds = start.elapsed().as_secs_f64();
     let bytes = c.bytes.load(Relaxed);
+    let refused = result.is_err();
     let t = c.timings.as_ref().expect("profiled");
     let ms = |v: &std::sync::atomic::AtomicU64| v.load(Relaxed) as f64 / 1e6;
     println!(
@@ -72,5 +76,7 @@ fn main() {
             "first_problem": c.log.lock().unwrap().iter().find(|e| e.status == "Failed").map(|e| format!("{}: {}", e.source.display(), e.detail)),
         })
     );
-    std::process::exit(i32::from(c.failed.load(Relaxed) > 0 || c.is_stopped()));
+    std::process::exit(i32::from(
+        refused || c.failed.load(Relaxed) > 0 || c.is_stopped(),
+    ));
 }

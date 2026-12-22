@@ -801,7 +801,7 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
             (path, file, true)
         }
         None => {
-            let path = unique(&target, "partial");
+            let path = ctx.part(&target);
             (path.clone(), Direct::create(&path, false)?, false)
         }
     };
@@ -907,6 +907,10 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
     result
 }
 impl Ctx<'_> {
+    /// The name of a copy until it is proven.
+    fn part(&self, target: &Path) -> PathBuf {
+        unique(target, self.journal.map_or("partial", |j| &j.mark))
+    }
     #[allow(clippy::too_many_arguments)]
     fn finished(
         &self,
@@ -984,7 +988,7 @@ fn stage<'i>(
         return copy_large(ctx, 1, index, item).map(Err);
     }
     let target = ctx.target(item);
-    let part = unique(&target, "partial");
+    let part = ctx.part(&target);
     let len = size as usize;
     if len > 0 {
         opened.src.read(&desk.lane, &mut desk.batch[at..], 0, len)?;

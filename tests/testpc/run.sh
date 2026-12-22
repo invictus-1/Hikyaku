@@ -14,7 +14,7 @@ part() {
   ask() { SB_SLOT=$n "$pcs/../sandbox/sb.sh" "$1" "$2"; }
   ask 'for ($i = 0; $i -lt 100 -and -not (Test-Path C:\mine\inside.ps1); $i++) { Start-Sleep -m 200 }; Get-ChildItem C:\mine | % Name' 40 > /dev/null
   if [ "$1" = crash ]; then
-    text=$(ask '& C:\mine\inside.ps1 crash1' 240; ask "& C:\\mine\\inside.ps1 crash2 $((RANDOM % 900))" 240; ask '& C:\mine\inside.ps1 crash3' 180)
+    text=$(ask '& C:\mine\inside.ps1 crash1' 240; ask "& C:\\mine\\inside.ps1 crash2 $((RANDOM % 400))" 240; ask '& C:\mine\inside.ps1 crash3' 180)
   else text=$(ask "& C:\\mine\\inside.ps1 $1 $rounds" 900); fi
   "$pcs/tp.sh" release "$n" > /dev/null
   printf '%s\n' "$text" > "$out/$1-$n.txt"; printf '== %s (test PC %s)\n%s\n' "$1" "$n" "$text"
