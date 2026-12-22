@@ -655,6 +655,7 @@ fn window(mode: Mode, place: Place, me: PathBuf) -> i32 {
         tell("Windows didn’t open the setup’s window.");
         return 1;
     };
+    crate::opens_no_menu(&window);
     if let Some(screen) = window.current_monitor() {
         let (all, own) = (screen.size(), window.outer_size());
         let middle = |a: u32, b: u32| a.saturating_sub(b) as i32 / 2;

@@ -21,7 +21,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    platform::windows::WindowBuilderExtWindows,
+    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::{ProgressBarState, ProgressState, UserAttentionType, Window, WindowBuilder},
 };
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
@@ -65,6 +65,33 @@ fn window_builder() -> WindowBuilder {
         .with_min_inner_size(LogicalSize::new(650, 530))
         .with_decorations(false)
         .with_undecorated_shadow(true)
+}
+/// Alt or F10 alone would open a menu nobody sees: the page waits for it, and
+/// the next key is lost. Alt+Space comes with its space and still opens the one
+/// to move the window with.
+fn opens_no_menu(window: &Window) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::{
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND},
+        },
+    };
+    unsafe extern "system" fn heard(
+        window: HWND,
+        message: u32,
+        w: usize,
+        l: isize,
+        _: usize,
+        _: usize,
+    ) -> isize {
+        if message == WM_SYSCOMMAND && w as u32 & 0xFFF0 == SC_KEYMENU && l == 0 {
+            return 0;
+        }
+        unsafe { DefSubclassProc(window, message, w, l) }
+    }
+    // SAFETY: our own window, on the thread that made it.
+    unsafe { SetWindowSubclass(window.hwnd() as HWND, Some(heard), 1, 0) };
 }
 fn window_html() -> String {
     include_str!("../ui/index.html")
@@ -120,6 +147,7 @@ fn main() {
         .with_visible(true)
         .build(&event_loop)
         .unwrap();
+    opens_no_menu(&window);
     let proxy = event_loop.create_proxy();
     let ipc = proxy.clone();
     let dd = proxy.clone();
