@@ -1,4 +1,5 @@
 //! One transfer from the command line, for measuring and for tests in a test PC.
+//! trial resume <records folder>: goes on with the newest open one. Ends with 3 if there is none.
 //! trial explorer <source> <destination folder>: the same with Windows' own copying.
 //! trial <copy|move|test> <source> <destination folder> [algorithm] [workers] [skip|both|newer] [bin|delete|keep] [records folder]
 use hikyaku::transfer::*;
@@ -21,6 +22,22 @@ fn main() {
     let a = std::env::args().collect::<Vec<_>>();
     if a[1] == "explorer" {
         explorer(&a[2], &a[3]);
+    }
+    if a[1] == "resume" {
+        let dir = Path::new(&a[2]);
+        let c = Control::default();
+        let Some(open) = pending(dir).expect("records").pop() else {
+            std::process::exit(3);
+        };
+        let result = resume(dir, open.id(), &c);
+        let log = c.log.lock().unwrap();
+        let problem = log.iter().find(|e| e.status == "Failed");
+        println!(
+            "{:?} {:?}",
+            result.err(),
+            problem.map(|e| (&e.source, &e.detail))
+        );
+        std::process::exit(i32::from(c.failed.load(Relaxed) > 0));
     }
     let word = |i: usize, or: &str| a.get(i).map_or(or, String::as_str).to_owned();
     let quoted = |s: String| format!("\"{s}\"");
