@@ -270,6 +270,10 @@ impl App {
         });
     }
     /// Runs a file dialog beside the window. Its result goes to the page.
+    /// Opens in front of this window, which waits for it.
+    fn dialog(&self) -> rfd::FileDialog {
+        rfd::FileDialog::new().set_parent(&self.window)
+    }
     fn beside(&self, work: impl FnOnce() -> Option<Value> + Send + 'static) {
         let proxy = self.proxy.clone();
         thread::spawn(move || {
@@ -399,8 +403,8 @@ impl App {
             },
             "pick" => {
                 let kind = v["kind"].as_str().unwrap_or("").to_owned();
+                let dialog = self.dialog();
                 self.beside(move || {
-                    let dialog = rfd::FileDialog::new();
                     let one = |key: &str, p: PathBuf| match p.to_str() {
                         Some(p) => json!({ key: p }),
                         None => json!({"warn":"This name has characters Windows can't show. Rename it first."}),
@@ -477,17 +481,22 @@ impl App {
                     Some("MD5") => "md5",
                     _ => "txt",
                 };
+                let dialog = self.dialog();
                 self.beside(move || {
-                    save_as(&format!("checksums.{ext}"), "Checksum list saved", |p| {
-                        export_manifest(&c, p)
-                    })
+                    save_as(
+                        dialog,
+                        &format!("checksums.{ext}"),
+                        "Checksum list saved",
+                        |p| export_manifest(&c, p),
+                    )
                 });
             }
             "save" if !self.running => {
                 let c = self.ctl.clone();
                 let algorithm = v["algorithm"].clone();
+                let dialog = self.dialog();
                 self.beside(move || {
-                    save_as("Hikyaku-report.json", "Report saved", |p| {
+                    save_as(dialog, "Hikyaku-report.json", "Report saved", |p| {
                         let log = c.log.lock().unwrap();
                         let farewell = c.farewell.lock().unwrap();
                         let mut f = File::create_new(p)?;
@@ -612,8 +621,13 @@ fn name(p: &Path) -> String {
 fn folder(dir: Option<&Path>) -> io::Result<&Path> {
     dir.ok_or_else(|| io::Error::other("Local app data folder unavailable"))
 }
-fn save_as(name: &str, done: &str, write: impl FnOnce(&Path) -> io::Result<()>) -> Option<Value> {
-    let path = rfd::FileDialog::new().set_file_name(name).save_file()?;
+fn save_as(
+    dialog: rfd::FileDialog,
+    name: &str,
+    done: &str,
+    write: impl FnOnce(&Path) -> io::Result<()>,
+) -> Option<Value> {
+    let path = dialog.set_file_name(name).save_file()?;
     Some(json!({"warn":match write(&path) {
         Ok(()) => done.to_owned(),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists =>

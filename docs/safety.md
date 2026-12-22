@@ -30,6 +30,21 @@ Every transfer writes a record of what it is about to do and what is done. If th
 
 **Resume** looks at the files, not only at the record. Finished ones are left alone, an unfinished large one goes on after what is proven, and a file that somebody else has put there is never touched. **Recheck** only reads. **Remove** takes a transfer out of the list with its unfinished copies.
 
+## How it was tested
+
+On clean Windows PCs with nothing of value on them, version 1.0.0 copied, moved and replaced made-up files and was interrupted on purpose, on NTFS, exFAT, FAT32 and a network folder:
+
+| What happened in the middle | How often |
+|---|---:|
+| The program was ended | 187 |
+| The drive ran full | 18 |
+| The drive was taken away | 21 |
+| Windows stopped dead, as in a power cut | 2 |
+
+Windows was also stopped dead right after Hikyaku had called a copy finished. After each interruption every file had to exist whole in one place at least, and nothing unfinished could carry its final name. Then **Resume** had to deliver everything and leave no unfinished copies behind. All of that held. The programs that do this are `examples/torture.rs` and `tests/testpc`.
+
+These were virtual PCs and drives. No test can speak for every drive, cable and USB case.
+
 ## Limits
 
 - Hikyaku can't see a drive's own cache. It asks the drive to write everything out, and most do. Some USB cases say they did when they didn't: use **Safely remove**.

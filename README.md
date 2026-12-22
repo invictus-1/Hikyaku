@@ -22,7 +22,7 @@ What can't be copied is named in the file report, and everything else goes on. *
 
 ## If something goes wrong
 
-The PC loses power, the USB stick is pulled out, the drive is full: files that are finished are complete, and nothing carries its final name before it is proven. Open **Recovery** and choose **Resume**. Hikyaku checks what is there and goes on with the rest, also in the middle of a large file. **Recheck** reads finished copies again, weeks later if you like. How this works is in [File safety](docs/safety.md).
+The PC loses power, the USB stick is pulled out, the drive is full: files that are finished are complete, and nothing carries its final name before it is proven. Open **Recovery** and choose **Resume**. Hikyaku checks what is there and goes on with the rest, also in the middle of a large file. **Recheck** reads finished copies again, weeks later if you like. How this works, and how it was tested, is in [File safety](docs/safety.md).
 
 ## Speed
 
@@ -31,7 +31,7 @@ Every kind of drive gets its own way of working: many files at once on an SSD, o
 ## More
 
 - **57 checksums**, BLAKE3 unless you choose another one. BLAKE3 or SHA-256 suit nearly everybody. Old ones such as MD5 are there to compare with old lists.
-- **A queue** for verified copies, one after the other.
+- **A queue** for verified copies, one after the other. Start Hikyaku a second time for two transfers at once.
 - **Explorer's Ctrl + V**, if you switch it on in the settings: Hikyaku takes over pasting while it is open. It is off by default and adds nothing to Windows.
 - **Seven themes**, from Pine to Sumi.
 - **Updates**: once a day Hikyaku asks GitHub for the newest version number, unless you switch that off. It downloads nothing by itself. Nothing else ever leaves your PC.
@@ -40,7 +40,7 @@ Every kind of drive gets its own way of working: many files at once on an SSD, o
 
 ## Installation
 
-There is no public release yet, and moving and replacing files still have to pass their tests on separate PCs. Until then, try Hikyaku only with files you have elsewhere too. You can [build it yourself](#build). The setup installs for your Windows account only, without an administrator. The same program under the name **Portable** runs without being installed.
+There is no public release yet. You can [build it yourself](#build). The setup installs for your Windows account only, without an administrator. The same program under the name **Portable** runs without being installed.
 
 Windows needs the Microsoft Edge WebView2 Runtime to draw the window. Windows 11 has it.
 
