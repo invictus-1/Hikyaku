@@ -127,10 +127,7 @@ fn exercise_window(visible: bool, recovery: bool) {
         .unwrap();
     let next = |name: &str| wait_for(|| rx.try_iter().find(|v| v["cmd"] == name));
     next("ready");
-    show(
-        &web,
-        json!({"init":NAMES,"theme":"pine","args":[],"cores":8}),
-    );
+    show(&web, json!({"init":NAMES,"theme":"pine","add":[]}));
     let run = |js: &str| {
         web.evaluate_script(&format!(
             r#"
@@ -155,11 +152,11 @@ fn exercise_window(visible: bool, recovery: bool) {
             run(r#"
                 const names=["draft.txt","report.txt","documents\\".repeat(28)+"finish.txt"];
                 receive({jobs:names.map((name,i)=>({
-                    id:"1-"+i+".job",files:2,completed:1,recheck:i!==0,inspectable:i===0,
+                    id:"1-"+i+".job",files:2,completed:1,closed:i!==0,checkable:1,
                     job:{mode:"copy",sources:["C:\\sample\\"+name],destination:"D:\\safe",
                         algorithm:"BLAKE3",conflict:"skip",workers:1}
                 }))});
-                const sequence=["jobInspect0","jobAction0","jobAction1","jobAction2"];
+                const sequence=["jobAction0","jobAction1","jobAction2"];
                 let step=0;
                 function advance() {
                     if(!by("jobs").open || by("confirm").open) return send("sampleEnd");
@@ -196,17 +193,14 @@ fn exercise_window(visible: bool, recovery: bool) {
                     break;
                 }
             }
-            assert_eq!(
-                observed,
-                ["jobInspect0", "jobAction0", "jobAction1", "jobAction2"]
-            );
+            assert_eq!(observed, ["jobAction0", "jobAction1", "jobAction2"]);
             return;
         }
         run(r#"
             receive({add:["C:\\sample\\Narrator sample.txt"]});
             receive({dest:"D:\\sample"});
             by("go").click();
-            receive({collisions:[{source:"C:\\sample\\Narrator sample.txt",target:"D:\\sample\\Narrator sample.txt",incoming:4,existing:7}]});
+            receive({count:1,collisions:[{source:"C:\\sample\\Narrator sample.txt",target:"D:\\sample\\Narrator sample.txt",incoming:4,existing:7}]});
             check(document.activeElement.dataset.choice==="cancel","Cancel focus");
             const options = [...document.querySelectorAll("[data-choice]")];
             let index = 0;
@@ -265,7 +259,7 @@ fn exercise_window(visible: bool, recovery: bool) {
         check(by("shell").value==="off","Explorer enabled");
         check(by("algorithm").value==="BLAKE3","Verification");
         by("gear").click();
-        for(const name of ["pine","dusk","snow"]){
+        for(const name of ["pine","dusk","snow","sakura","umi","momiji","sumi"]){
             const button=document.querySelector('[data-theme="'+name+'"]');
             button.click();
             check(document.body.className===name && button.getAttribute("aria-pressed")==="true",name);
@@ -279,23 +273,31 @@ fn exercise_window(visible: bool, recovery: bool) {
             by("updatesClose").click();
         }
     "#);
-    check_controls(hwnd, &["Pine", "Dusk", "Snow", "Check for updates", "Done"]);
+    check_controls(
+        hwnd,
+        &["Pine", "Sakura", "Sumi", "Check for updates", "Done"],
+    );
     run(r#"
         by("settings").close();
         receive({add:["C:\\fixture\\a.txt"]});
         receive({dest:"D:\\fixture"});
         by("go").click();
-        receive({collisions:[{source:"C:\\fixture\\a.txt",target:"D:\\fixture\\a.txt",incoming:4,existing:7}]});
+        receive({count:1,collisions:[{source:"C:\\fixture\\a.txt",target:"D:\\fixture\\a.txt",incoming:4,existing:7}]});
         check(by("conflicts").open && document.activeElement.dataset.choice==="cancel","Cancel focus");
     "#);
     check_controls(
         hwnd,
-        &["Cancel", "Skip existing", "Replace & back up", "Keep both"],
+        &[
+            "Cancel",
+            "Skip existing",
+            "Replace, keep the old",
+            "Keep both",
+        ],
     );
     run(r#"
         document.querySelector('[data-choice="cancel"]').click();
         receive({done:true,error:"Stopped"});
-        receive({stats:{phase:["",""],offset:0,rows:[],bytes:0,total:4,checked:0,
+        receive({stats:{phase:["",""],bytes:0,total:4,checked:0,
             count:1,success:0,skipped:0,failed:0,workers:1,size:0,reused:0}});
         check(by("announcement").textContent==="Transfer stopped","Completion announcement");
     "#);
@@ -303,7 +305,7 @@ fn exercise_window(visible: bool, recovery: bool) {
     run(r#"
         by("again").click();
         receive({older:"1-1.job",jobs:["first","last"].map((name,i)=>({
-            id:"1-"+i+".job",files:1,completed:0,recheck:i===1,inspectable:i===0,
+            id:"1-"+i+".job",files:1,completed:0,closed:i===1,checkable:1,
             job:{mode:"copy",sources:["C:\\fixture\\"+"long-path\\".repeat(32)+name+".txt"],destination:"D:\\fixture",
                 algorithm:"BLAKE3",conflict:"skip",workers:1}
         }))});
@@ -312,16 +314,16 @@ fn exercise_window(visible: bool, recovery: bool) {
     check_controls(
         hwnd,
         &[
-            "Inspect",
             "Resume",
             "Recheck",
+            "Remove",
             "Search loaded transfers",
             "Filter transfers",
             "Load older transfers",
         ],
     );
     run(r#"
-        by("jobInspect0").click();
+        by("jobAction0").click();
         check(by("explain").textContent.includes("first.txt"),"Full path");
         check(by("confirm").open && document.activeElement.textContent==="Go back","Safe focus");
     "#);

@@ -76,7 +76,7 @@ fn matches_only_listed_files_and_reports_missing_and_mismatched() {
             .lock()
             .unwrap()
             .iter()
-            .any(|e| e.detail.contains("mismatch"))
+            .any(|e| e.detail.contains("doesn't match"))
     );
     assert!(!job.sources[0].join("missing.bin").exists());
     assert!(!job.destination.exists());

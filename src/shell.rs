@@ -6,12 +6,13 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
-    time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::HWND,
     System::{DataExchange::*, Memory::*},
-    UI::{Input::KeyboardAndMouse::*, Shell::DragQueryFileW, WindowsAndMessaging::*},
+    UI::{
+        Accessibility::*, Input::KeyboardAndMouse::*, Shell::DragQueryFileW, WindowsAndMessaging::*,
+    },
 };
 
 #[cfg(test)]
@@ -80,6 +81,7 @@ mod tests {
             algorithm: "BLAKE3".into(),
             workers: 0,
             expected: String::new(),
+            originals: Default::default(),
         };
         // No clipboard mutation, filesystem I/O or transfer dispatch.
         for flags in [0, 1, 2, 3, 4, 5, 6, 7, u32::MAX] {
@@ -116,6 +118,7 @@ mod tests {
             algorithm: "BLAKE3".into(),
             workers: 0,
             expected: String::new(),
+            originals: Default::default(),
         };
         assert!(matches_job(&p, &job));
         job.mode = Mode::Copy;
@@ -228,12 +231,24 @@ pub fn current(p: &Paste) -> bool {
     )
 }
 pub fn matches_job(p: &Paste, job: &hikyaku::transfer::Job) -> bool {
-    use hikyaku::transfer::{Conflict, Mode};
+    use hikyaku::transfer::{Conflict, Mode, Originals};
     p.files == job.sources
         && p.target == job.destination
         && matches!((&job.mode, p.cut), (Mode::Move, true) | (Mode::Copy, false))
         && job.algorithm == "BLAKE3"
         && matches!(job.conflict, Conflict::Ask | Conflict::Newer)
+        && job.originals != Originals::Delete
+}
+/// Does nothing itself: being called wakes the loop in `listen`.
+unsafe extern "system" fn changed(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
 }
 fn location(hwnd: HWND, pane: HWND) -> Option<PathBuf> {
     let mut b = vec![0; 32768];
@@ -263,6 +278,19 @@ pub fn listen(
     thread::spawn(move || unsafe {
         let mut active = false;
         let mut warned = false;
+        // Another window or another part of Explorer is in front: give Ctrl+V
+        // back at once, so that no other program ever misses it.
+        for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_FOCUS] {
+            SetWinEventHook(
+                event,
+                event,
+                null_mut(),
+                Some(changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+        }
         loop {
             let mut msg = MSG::default();
             if PeekMessageW(&mut msg, null_mut(), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) != 0 {
@@ -303,11 +331,8 @@ pub fn listen(
                 UnregisterHotKey(null_mut(), 1);
                 active = false
             }
-            thread::sleep(Duration::from_millis(if enabled.load(Relaxed) {
-                55
-            } else {
-                350
-            }));
+            let wait = if enabled.load(Relaxed) { 55 } else { 350 };
+            MsgWaitForMultipleObjects(0, null_mut(), 0, wait, QS_ALLINPUT);
         }
     });
 }

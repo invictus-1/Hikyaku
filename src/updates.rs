@@ -795,7 +795,7 @@ mod tests {
     fn reminder_schedule() {
         let t = 100 * DAY;
         let mut p = Preferences {
-            latest: "0.10.0".into(),
+            latest: "99.0.0".into(),
             checked: t,
             attempted: t,
             ..Default::default()

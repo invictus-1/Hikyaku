@@ -89,9 +89,12 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
     plan.walk(base.clone(), PathBuf::new())?;
     let mut items = Vec::with_capacity(wanted.len());
     let mut bytes = 0;
-    if let Some(p) = plan.problems.first() {
-        return Err(issue(format!("{}. {}", shown(&p.src), p.why)));
-    }
+    // Only listed names matter: a link elsewhere in the folder is no reason to stop.
+    let problems = plan
+        .problems
+        .iter()
+        .filter_map(|p| Some((relative(&p.src, &base).ok()?, p.why.clone())))
+        .collect::<Vec<_>>();
     for mut item in plan.items {
         c.checkpoint()?;
         if let Some(hash) = wanted.remove(&relative(&item.src, &base)?) {
@@ -107,12 +110,20 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
     c.count.store(items.len() + wanted.len(), Relaxed);
     for (name, _) in wanted {
         c.checkpoint()?;
+        // A folder that can't be read hides everything below it.
+        let why = problems.iter().find(|(p, _)| {
+            name.strip_prefix(p.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
         c.record(Entry {
             source: name.into(),
             target: PathBuf::new(),
             size: 0,
             status: "Failed".into(),
-            detail: "Listed file missing. Check the selected folder and filename case.".into(),
+            detail: why.map_or_else(
+                || "Listed file missing. Check the selected folder and filename case.".into(),
+                |(_, why)| why.clone(),
+            ),
             hash: String::new(),
         });
     }

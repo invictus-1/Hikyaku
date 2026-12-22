@@ -1,0 +1,9 @@
+# Nothing beside Hikyaku.exe is ever loaded: the C++ runtime is inside it, and
+# Windows looks for its own libraries in System32 only.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "control-flow-guard=yes",
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+    "-C", "link-arg=/CETCOMPAT",
+]

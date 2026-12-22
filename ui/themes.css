@@ -1,0 +1,225 @@
+/* Every theme colours the window, the scene and its own button in Settings. */
+.pine,
+[data-theme="pine"] {
+  color-scheme: dark;
+  --bg: #101720;
+  --panel: #171f2a;
+  --btn: #202b38;
+  --border: #2c3947;
+  --ink: #eff6fa;
+  --muted: #a4b3c3;
+  --accent: #75e0c2;
+  --on: #0a302e;
+  --error: #ffa783;
+  --tint: #203c3c;
+  --title: #f6f9fc;
+  --sky1: #172734;
+  --sky2: #375962;
+  --sky3: #f3b27e;
+  --sun1: #ffebae;
+  --sun2: #ff825d;
+  --cloud: #ffe6ba;
+  --m1: #526b71;
+  --m2: #305460;
+  --m3: #163944;
+  --m4: #0e242f;
+  --wing1: #ffffff;
+  --wing2: #9ce1d7;
+  --wing3: #bdebe3;
+  --wing4: #7dc3c3;
+  --wing5: #658e98;
+  --beak: #25414e;
+  --bloom: #fff;
+}
+.dusk,
+[data-theme="dusk"] {
+  color-scheme: dark;
+  --bg: #171521;
+  --panel: #211e2d;
+  --btn: #302a41;
+  --border: #413751;
+  --ink: #f3effa;
+  --muted: #c1b7cf;
+  --accent: #c7acff;
+  --on: #291547;
+  --error: #ffa58c;
+  --tint: #392e50;
+  --title: #f8f5fd;
+  --sky1: #1c1833;
+  --sky2: #5b4274;
+  --sky3: #f0a3a4;
+  --sun1: #ffe9d2;
+  --sun2: #f57f9b;
+  --cloud: #ffd7e0;
+  --m1: #755b86;
+  --m2: #51406d;
+  --m3: #34294f;
+  --m4: #1f1936;
+  --wing1: #ffffff;
+  --wing2: #cdbcf7;
+  --wing3: #e3d8fb;
+  --wing4: #a994d6;
+  --wing5: #7d6ca6;
+  --beak: #3a2c57;
+  --bloom: #fff;
+}
+.snow,
+[data-theme="snow"] {
+  color-scheme: light;
+  --bg: #f4f7fa;
+  --panel: #ffffff;
+  --btn: #ffffff;
+  --border: #d1dae2;
+  --ink: #132639;
+  --muted: #506477;
+  --accent: #116e66;
+  --on: #ffffff;
+  --error: #92370a;
+  --tint: #d3ede9;
+  --title: #132639;
+  --sky1: #b9d0e3;
+  --sky2: #d9e7f1;
+  --sky3: #fdeedd;
+  --sun1: #fffdf6;
+  --sun2: #ffd0a4;
+  --cloud: #ffffff;
+  --m1: #b4c8d8;
+  --m2: #93adc2;
+  --m3: #6e8da6;
+  --m4: #48687f;
+  --wing1: #ffffff;
+  --wing2: #cfe6f2;
+  --wing3: #eaf5fb;
+  --wing4: #8fb6cc;
+  --wing5: #6b93ab;
+  --beak: #33505f;
+  --bloom: #fff;
+}
+.sakura,
+[data-theme="sakura"] {
+  color-scheme: light;
+  --bg: #fdf5f6;
+  --panel: #ffffff;
+  --btn: #ffffff;
+  --border: #ecd5db;
+  --ink: #3b1f2b;
+  --muted: #7a5563;
+  --accent: #ad3560;
+  --on: #ffffff;
+  --error: #8a3a06;
+  --tint: #fbe1e8;
+  --title: #3b1f2b;
+  --sky1: #f6cfdb;
+  --sky2: #fbe3e8;
+  --sky3: #fff1dd;
+  --sun1: #fffaf0;
+  --sun2: #ffb7a6;
+  --cloud: #ffffff;
+  --m1: #e6bccb;
+  --m2: #cf9db3;
+  --m3: #ae7b97;
+  --m4: #7f5270;
+  --wing1: #ffffff;
+  --wing2: #f8d6e0;
+  --wing3: #fdecf0;
+  --wing4: #d596ad;
+  --wing5: #b0718b;
+  --beak: #5e3346;
+  --bloom: #fff7f9;
+}
+.umi,
+[data-theme="umi"] {
+  color-scheme: dark;
+  --bg: #0b1725;
+  --panel: #122233;
+  --btn: #1a3047;
+  --border: #28435d;
+  --ink: #eaf4fd;
+  --muted: #9fb7cd;
+  --accent: #74c6ff;
+  --on: #05233a;
+  --error: #ffab8a;
+  --tint: #173856;
+  --title: #f2f9ff;
+  --sky1: #0c1f38;
+  --sky2: #1f517e;
+  --sky3: #9ad6e6;
+  --sun1: #ffffff;
+  --sun2: #cfeaf3;
+  --cloud: #d9f1fb;
+  --m1: #3f84ab;
+  --m2: #2a6690;
+  --m3: #1a4a70;
+  --m4: #0f3250;
+  --wing1: #ffffff;
+  --wing2: #a9dcf6;
+  --wing3: #d6effb;
+  --wing4: #6eb1d8;
+  --wing5: #4d86ad;
+  --beak: #173a57;
+  --bloom: #fff;
+}
+.momiji,
+[data-theme="momiji"] {
+  color-scheme: dark;
+  --bg: #1b1310;
+  --panel: #261b17;
+  --btn: #35261f;
+  --border: #4c372d;
+  --ink: #fbf1e9;
+  --muted: #cbb3a4;
+  --accent: #ffa364;
+  --on: #3a1604;
+  --error: #ff9ca3;
+  --tint: #4a2b1c;
+  --title: #fff7f0;
+  --sky1: #2c1813;
+  --sky2: #84391f;
+  --sky3: #f5a84f;
+  --sun1: #fff3cd;
+  --sun2: #ffb845;
+  --cloud: #ffe0b5;
+  --m1: #94502f;
+  --m2: #6b3521;
+  --m3: #462217;
+  --m4: #2a1510;
+  --wing1: #ffffff;
+  --wing2: #f8cfa9;
+  --wing3: #fde6d2;
+  --wing4: #d99c72;
+  --wing5: #a8704e;
+  --beak: #4a2616;
+  --bloom: #e8552e;
+}
+.sumi,
+[data-theme="sumi"] {
+  color-scheme: dark;
+  --bg: #0e0e10;
+  --panel: #17171a;
+  --btn: #232327;
+  --border: #37373d;
+  --ink: #f3f1ec;
+  --muted: #aeaba5;
+  --accent: #f0665a;
+  --on: #240504;
+  --error: #ffc06e;
+  --tint: #3a1b19;
+  --title: #f8f6f1;
+  --sky1: #0e0e10;
+  --sky2: #26262a;
+  --sky3: #58565a;
+  --sun1: #f0665a;
+  --sun2: #b8332a;
+  --cloud: #f3f1ec;
+  --m1: #4a494e;
+  --m2: #353539;
+  --m3: #232326;
+  --m4: #141416;
+  --wing1: #ffffff;
+  --wing2: #d8d5ce;
+  --wing3: #ebe8e2;
+  --wing4: #a9a69f;
+  --wing5: #7c7a75;
+  --beak: #2b2b2e;
+  --bloom: #fff;
+}

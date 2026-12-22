@@ -134,7 +134,10 @@ fn anchored(root: &Path, original: &Path, path: &Path) -> io::Result<PathBuf> {
     let relative = path.as_os_str().encode_wide().skip(6).collect::<Vec<_>>(); // strip \\?\X:
     checked_name(&device, &relative, &final_name(&selected, VOLUME_NAME_NT)?)?;
     let id = Identity::of(&selected)?;
-    if id.file.is_none() || id.volume != serial || final_name(&selected, VOLUME_NAME_NONE)? != relative {
+    if id.file.is_none()
+        || id.volume != serial
+        || final_name(&selected, VOLUME_NAME_NONE)? != relative
+    {
         return Err(issue("Removable volume or path mismatch"));
     }
     let reopened = attributes(path)?;

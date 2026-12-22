@@ -1,9 +1,27 @@
 //! One transfer from the command line, for measuring and for tests in a test PC.
+//! trial explorer <source> <destination folder>: the same with Windows' own copying.
 //! trial <copy|move|test> <source> <destination folder> [algorithm] [workers] [skip|both|newer] [bin|delete|keep] [records folder]
 use hikyaku::transfer::*;
 use std::{path::Path, sync::atomic::Ordering::Relaxed, time::Instant};
+unsafe extern "C" {
+    fn shell_benchmark(source: *const u16, dest: *const u16) -> i32;
+}
+fn explorer(source: &str, dest: &str) -> ! {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let start = Instant::now();
+    // SAFETY: two zero-terminated paths.
+    let result = unsafe { shell_benchmark(wide(source).as_ptr(), wide(dest).as_ptr()) };
+    println!(
+        "{}",
+        serde_json::json!({ "seconds": start.elapsed().as_secs_f64(), "result": result })
+    );
+    std::process::exit(i32::from(result != 0));
+}
 fn main() {
     let a = std::env::args().collect::<Vec<_>>();
+    if a[1] == "explorer" {
+        explorer(&a[2], &a[3]);
+    }
     let word = |i: usize, or: &str| a.get(i).map_or(or, String::as_str).to_owned();
     let quoted = |s: String| format!("\"{s}\"");
     let job = Job {
@@ -37,7 +55,5 @@ fn main() {
             "first_problem": c.log.lock().unwrap().iter().find(|e| e.status == "Failed").map(|e| format!("{}: {}", e.source.display(), e.detail)),
         })
     );
-    std::process::exit(i32::from(
-        c.failed.load(Relaxed) > 0 || c.is_stopped(),
-    ));
+    std::process::exit(i32::from(c.failed.load(Relaxed) > 0 || c.is_stopped()));
 }

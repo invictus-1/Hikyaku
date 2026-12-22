@@ -98,9 +98,9 @@ impl Direct {
             .open(path)
         {
             // A few file systems and redirectors refuse unbuffered access.
-            Err(e) if e.raw_os_error() == Some(87) => {
-                options.custom_flags(flags | FILE_FLAG_WRITE_THROUGH).open(path)
-            }
+            Err(e) if e.raw_os_error() == Some(87) => options
+                .custom_flags(flags | FILE_FLAG_WRITE_THROUGH)
+                .open(path),
             other => other,
         }
         .map(Self)
@@ -362,9 +362,7 @@ impl Identity {
         }
         let short = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
         let id = get::<FILE_ID_INFO>(file, FileIdInfo)
-            .map_or(short as u128, |v| {
-                u128::from_le_bytes(v.FileId.Identifier)
-            });
+            .map_or(short as u128, |v| u128::from_le_bytes(v.FileId.Identifier));
         Ok(Self {
             // The short serial is what every way of asking agrees on.
             volume: info.dwVolumeSerialNumber as u64,
@@ -424,10 +422,7 @@ pub(super) fn streams_of(file: &File) -> io::Result<Vec<(String, u64)>> {
                 _ => return Err(e),
             }
         }
-        let bytes = buf
-            .iter()
-            .flat_map(|v| v.to_ne_bytes())
-            .collect::<Vec<_>>();
+        let bytes = buf.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<_>>();
         return parse_streams(&bytes);
     }
 }
@@ -443,8 +438,10 @@ fn parse_streams(bytes: &[u8]) -> io::Result<Vec<(String, u64)>> {
         let size = field(at + 8, 8).ok_or_else(bad)?;
         let name = field(at + 24, len).ok_or_else(bad)?;
         let name = name
-            .chunks_exact(2)
-            .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|c| u16::from_ne_bytes(*c))
             .collect::<Vec<_>>();
         let name = String::from_utf16(&name).map_err(|_| bad())?;
         if !name.is_empty() && name != "::$DATA" {

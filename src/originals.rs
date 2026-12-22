@@ -10,10 +10,7 @@ unsafe extern "C" {
 }
 
 /// Finished copies of an interrupted move, read again before their originals go.
-pub(super) fn recheck_moves(
-    ctx: &Ctx,
-    again: Vec<(usize, Item, Done, PathBuf)>,
-) -> io::Result<()> {
+pub(super) fn recheck_moves(ctx: &Ctx, again: Vec<(usize, Item, Done, PathBuf)>) -> io::Result<()> {
     if again.is_empty() {
         return Ok(());
     }

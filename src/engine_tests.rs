@@ -3,7 +3,6 @@
 use super::{disk::*, *};
 use std::os::windows::fs::FileExt;
 
-
 struct Place {
     root: PathBuf,
     src: PathBuf,
@@ -11,8 +10,8 @@ struct Place {
     jobs: PathBuf,
 }
 fn place(name: &str) -> Place {
-
-    let base = std::env::var_os("HIKYAKU_TESTS").map_or_else(|| "local/tests".into(), PathBuf::from);
+    let base =
+        std::env::var_os("HIKYAKU_TESTS").map_or_else(|| "local/tests".into(), PathBuf::from);
     let root = base.join(format!(
         "{name}-{}-{}",
         std::process::id(),
@@ -170,7 +169,11 @@ fn names_dates_attributes_and_streams_are_kept() {
             data(100, i as u64)
         };
         let f = p.file(n, &bytes);
-        fs::write(stream_path(&f, ":Zone.Identifier"), b"[ZoneTransfer]\r\nZoneId=3").unwrap();
+        fs::write(
+            stream_path(&f, ":Zone.Identifier"),
+            b"[ZoneTransfer]\r\nZoneId=3",
+        )
+        .unwrap();
         fs::write(stream_path(&f, ":empty"), b"").unwrap();
         fs::write(stream_path(&f, ":注"), data(9000, 77)).unwrap();
         let basic = Basic {
@@ -198,7 +201,10 @@ fn names_dates_attributes_and_streams_are_kept() {
     clean(&c);
     for n in &names {
         let (a, b) = (p.src.join(n), p.out(n));
-        let (x, y) = (Basic::of(&fs::metadata(&a).unwrap()), Basic::of(&fs::metadata(&b).unwrap()));
+        let (x, y) = (
+            Basic::of(&fs::metadata(&a).unwrap()),
+            Basic::of(&fs::metadata(&b).unwrap()),
+        );
         assert_eq!(format!("{x:?}"), format!("{y:?}"), "{n}");
         for s in ["", ":Zone.Identifier", ":empty", ":注"] {
             assert_eq!(
@@ -223,7 +229,12 @@ fn names_dates_attributes_and_streams_are_kept() {
     clean(&c);
     let f = p.out("plain.txt");
     Basic::default()
-        .apply(&File::options().access_mode(FILE_WRITE_ATTRIBUTES).open(&f).unwrap())
+        .apply(
+            &File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .open(&f)
+                .unwrap(),
+        )
         .unwrap();
     fs::write(stream_path(&f, ":注"), b"other").unwrap();
     let c = Control::default();
@@ -245,7 +256,10 @@ fn a_drive_that_returns_something_else_is_noticed() {
         assert_eq!(fs::read(p.out("f.bin")).unwrap(), data(size, 1));
         assert_eq!(
             fs::metadata(p.out("f.bin")).unwrap().modified().unwrap(),
-            fs::metadata(p.src.join("f.bin")).unwrap().modified().unwrap()
+            fs::metadata(p.src.join("f.bin"))
+                .unwrap()
+                .modified()
+                .unwrap()
         );
 
         let p = place("wrong-always");
@@ -318,7 +332,11 @@ fn a_swapped_folder_sends_nothing_elsewhere() {
         approved: None,
         proof: None,
     };
-    dispatch(&ctx, &[(0, item(small, 7)), (1, item(large, BLOCK as u64 + 1))]).unwrap();
+    dispatch(
+        &ctx,
+        &[(0, item(small, 7)), (1, item(large, BLOCK as u64 + 1))],
+    )
+    .unwrap();
     assert_eq!(c.failed.load(Relaxed), 2);
     assert!(status(&c, "f").detail.contains("redirected"));
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -467,9 +485,16 @@ fn any_part_of_the_record_is_enough_to_go_on() {
     let planned = lines[3];
     let before = p.found();
     let id = path.file_name().unwrap().to_str().unwrap().to_owned();
-    for (n, cut) in [planned, planned + 1, lines[10], lines[10] + 40, lines[33], whole.len() - 1]
-        .into_iter()
-        .enumerate()
+    for (n, cut) in [
+        planned,
+        planned + 1,
+        lines[10],
+        lines[10] + 40,
+        lines[33],
+        whole.len() - 1,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut torn = whole[..cut].to_vec();
         // Windows can leave zeros where the last lines should be.
@@ -485,7 +510,10 @@ fn any_part_of_the_record_is_enough_to_go_on() {
     // Cut inside the plan: nothing had been copied yet.
     fs::write(&path, &whole[..lines[1]]).unwrap();
     assert!(resume(&p.jobs, &id, &Control::default()).is_err());
-    assert!(matches!(&pending(&p.jobs).unwrap()[..], [Pending::Unavailable { .. }]));
+    assert!(matches!(
+        &pending(&p.jobs).unwrap()[..],
+        [Pending::Unavailable { .. }]
+    ));
 }
 #[test]
 fn resuming_respects_what_happened_meanwhile() {
@@ -526,7 +554,11 @@ fn records_cannot_point_outside() {
             .lines()
             .take(4)
             .map(|l| {
-                let body = l.rsplit_once('\t').unwrap().0.replace(r#""rel":"src\\f""#, &format!(r#""rel":"{bad}""#));
+                let body = l
+                    .rsplit_once('\t')
+                    .unwrap()
+                    .0
+                    .replace(r#""rel":"src\\f""#, &format!(r#""rel":"{bad}""#));
                 format!("{body}\t{}\n", blake3::hash(body.as_bytes()).to_hex())
             })
             .collect::<String>();
@@ -623,6 +655,24 @@ fn small_helpers() {
     assert!(unique(Path::new(&long), "partial").to_string_lossy().len() <= 255);
 }
 
+#[test]
+fn a_record_from_an_early_preview_is_named_and_can_go() {
+    let p = place("early");
+    fs::create_dir(&p.jobs).unwrap();
+    let body = r#"{"Plan":{"version":2}}"#;
+    let line = format!("{body}\t{}\n", blake3::hash(body.as_bytes()).to_hex());
+    fs::write(p.jobs.join("5-1.job"), line).unwrap();
+    fs::write(p.jobs.join("6-1.job"), b"").unwrap();
+    let list = history(&p.jobs).unwrap();
+    assert_eq!(list.len(), 2);
+    for entry in &list {
+        assert!(matches!(entry, Pending::Unavailable { .. }));
+        assert!(resume(&p.jobs, entry.id(), &Control::default()).is_err());
+        forget(&p.jobs, entry.id()).unwrap();
+    }
+    assert!(history(&p.jobs).unwrap().is_empty());
+}
+
 // From here on files are moved or replaced: test PC only.
 
 #[test]
@@ -642,7 +692,10 @@ fn replaced_files_keep_their_names_in_one_folder() {
     })
     .unwrap();
     assert_eq!(fs::read(p.out("sub/a.txt")).unwrap(), b"new a");
-    assert_eq!(fs::read(p.out("big.bin")).unwrap(), b"changed in the meantime");
+    assert_eq!(
+        fs::read(p.out("big.bin")).unwrap(),
+        b"changed in the meantime"
+    );
     assert!(status(&c, "big.bin").detail.contains("after the question"));
     let kept = p
         .found()
@@ -675,15 +728,26 @@ fn a_replacement_cut_in_the_middle_loses_nothing() {
         fs::create_dir(p.dst.join("src")).unwrap();
         fs::write(p.out("f"), b"old").unwrap();
         let c = Control::with(Fault::BetweenRenames);
-        run_interactive(&p.job(Conflict::Ask), &c, &p.jobs, &|_| Ok(Conflict::Replace)).unwrap();
+        run_interactive(&p.job(Conflict::Ask), &c, &p.jobs, &|_| {
+            Ok(Conflict::Replace)
+        })
+        .unwrap();
         assert_eq!(c.failed.load(Relaxed), 1);
-        assert!(p.found().iter().any(|(n, b)| n.starts_with("Replaced") && b == b"old"));
+        assert!(
+            p.found()
+                .iter()
+                .any(|(n, b)| n.starts_with("Replaced") && b == b"old")
+        );
         let id = pending(&p.jobs).unwrap()[0].id().to_owned();
         let c = Control::default();
         resume(&p.jobs, &id, &c).unwrap();
         clean(&c);
         assert_eq!(fs::read(p.out("f")).unwrap(), data(size, 1));
-        assert!(p.found().iter().any(|(n, b)| n.starts_with("Replaced") && b == b"old"));
+        assert!(
+            p.found()
+                .iter()
+                .any(|(n, b)| n.starts_with("Replaced") && b == b"old")
+        );
         p.no_leftovers();
     }
 }
@@ -773,7 +837,11 @@ fn a_move_cut_before_its_end_finishes_later() {
         .lines()
         .filter(|l| !l.starts_with("\"Closed\""))
         .map(|l| {
-            let body = l.rsplit_once('\t').unwrap().0.replace("\"keep\"", "\"delete\"");
+            let body = l
+                .rsplit_once('\t')
+                .unwrap()
+                .0
+                .replace("\"keep\"", "\"delete\"");
             format!("{body}\t{}\n", blake3::hash(body.as_bytes()).to_hex())
         })
         .collect::<String>();

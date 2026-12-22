@@ -4,41 +4,22 @@
 [hidden] {
   display: none !important;
 }
-:root {
-  color-scheme: dark;
-  --bg: #101720;
-  --panel: #171f2a;
-  --btn: #202b38;
-  --border: #2c3947;
-  --ink: #eff6fa;
-  --muted: #a4b3c3;
-  --accent: #75e0c2;
-  --on: #0a302e;
-  --error: #ffa783;
-  --tint: #203c3c;
+.scene .only {
+  display: none;
 }
-body.dusk {
-  --bg: #171521;
-  --panel: #211e2d;
-  --btn: #302a41;
-  --border: #413751;
-  --accent: #c7acff;
-  --on: #291547;
-  --muted: #c1b7cf;
-  --tint: #392e50;
+.snow .scene .snow,
+.sakura .scene .sakura,
+.umi .scene .umi,
+.momiji .scene .momiji {
+  display: inline;
 }
-body.snow {
-  color-scheme: light;
-  --bg: #f4f7fa;
-  --panel: white;
-  --btn: #fff;
-  --border: #d1dae2;
-  --ink: #132639;
-  --muted: #506477;
-  --accent: #116e66;
-  --on: white;
-  --error: #92370a;
-  --tint: #d3ede9;
+.umi .land {
+  display: none;
+}
+/* The crane crosses the scene while files are on their way. */
+#crane {
+  transform: translateX(var(--way, 0px));
+  transition: transform 0.6s ease-out;
 }
 body {
   background: var(--bg);
@@ -58,7 +39,7 @@ header {
   height: clamp(108px, 22vh, 156px);
   position: relative;
   flex: none;
-  color: #f6f9fc;
+  color: var(--title);
   overflow: hidden;
 }
 .scene,
@@ -67,12 +48,6 @@ header {
   inset: 0;
   width: 100%;
   height: 100%;
-}
-.dusk .scene {
-  filter: hue-rotate(60deg);
-}
-.snow .scene {
-  filter: saturate(0.72) brightness(1.19);
 }
 .bar,
 .row,
@@ -93,20 +68,20 @@ footer,
   height: 44px;
   gap: 0;
   padding-left: 27px;
-  background: linear-gradient(#1017207f, transparent);
+  background: linear-gradient(color-mix(in srgb, var(--bg) 62%, transparent), transparent);
 }
 .brand {
   font:
     21px "Yu Mincho",
     serif;
-  color: #94efdb;
+  color: var(--accent);
   display: flex;
   gap: 10px;
   align-items: center;
 }
 .brand span {
   font: 600 14px "Segoe UI";
-  color: #ecf1f8;
+  color: var(--title);
 }
 button,
 select,
@@ -155,14 +130,15 @@ select:focus-visible {
   border: 0;
   background: transparent;
   border-radius: 0;
-  color: white;
+  color: var(--title);
   padding: 0;
 }
 .bar button:hover {
-  background: #ffffff26;
+  background: color-mix(in srgb, var(--title) 15%, transparent);
 }
 .bar .close:hover {
-  background: #c44352;
+  background: #c42b3a;
+  color: #fff;
 }
 .icon {
   width: 17px;
@@ -349,12 +325,46 @@ h3 {
 #updates .end { flex-wrap: wrap; }
 #updates .primary { min-width: 0; }
 #updatesOpen.available, #viewRelease { color: var(--accent); border-color: var(--accent); }
+#themes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
 #themes button {
+  height: 60px;
+  padding: 0;
+  overflow: hidden;
+  flex-direction: column;
+  gap: 0;
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--ink);
+  font-size: 13px;
+}
+#themes button::before {
+  content: "";
   flex: 1;
+  width: 100%;
+  background:
+    radial-gradient(circle at 72% 62%, var(--sun2) 9px, transparent 9.5px),
+    linear-gradient(8deg, var(--m3) 26%, transparent 27%),
+    linear-gradient(-7deg, var(--m2) 30%, transparent 31%),
+    linear-gradient(var(--sky1), var(--sky2) 55%, var(--sky3));
+}
+#themes button span {
+  padding: 3px 0 5px;
 }
 #themes .active {
-  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+#themes .active span::before {
+  content: "✓ " / "";
   color: var(--accent);
+}
+.panel.over {
+  border-color: var(--accent);
+  background: var(--tint);
 }
 .check {
   font-weight: 600;
@@ -367,6 +377,12 @@ h3 {
 }
 #workers {
   width: 100%;
+}
+.reportTools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 #chooser > button {
   display: flex;
@@ -406,6 +422,10 @@ h3 {
   width: min(690px, 94vw);
 }
 #shell { width:100% }
+#settings {padding: 20px 24px}
+#settings h2 {margin-bottom: 12px}
+#settings h3 {margin-top: 14px}
+#settings p {margin: 8px 0 0}
 #conflicts {width:min(680px,96vw)}
 #conflicts .end {flex-wrap:wrap}
 #duplicatesList {max-height:41vh;overflow:auto;user-select:text}
@@ -429,10 +449,9 @@ h3 {
 #joblist time {color:var(--muted); font-weight:400; font-size:12px}
 #joblist .item b::before {display:inline-block; content:""; width:7px; height:7px; margin:0 8px 2px 0; border-radius:50%; background:var(--accent)}
 #joblist [data-kind="open"] b::before {background:var(--error)}
-#joblist [data-kind="open"] [id^="jobInspect"] {background:var(--tint)}
 #confirm #explain {max-height:50vh; overflow:auto; user-select:text}
 #confirm #explain:focus-visible {outline:2px solid var(--accent)}
-#joblist .item [id^="jobInspect"] {color: var(--accent)}
+#joblist .item [id^="jobAction"] {color: var(--accent)}
 #joblist [data-kind="problem"] {font-size: 13px}
 #joblist [tabindex]:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px}
 #joblist .item b {white-space: normal}
@@ -557,19 +576,6 @@ code {
     transition: none !important;
   }
 }
-.bar button {
-  background: #0b152330;
-  text-shadow: 0 1px 2px #101720;
-}
-.bar .icon {
-  filter: drop-shadow(0 1px 2px #000b);
-}
-#gear {
-  border-radius: 0 0 0 9px;
-}
-.dusk .scene {
-  filter: hue-rotate(36deg) saturate(0.72);
-}
 .sr {
   position: absolute;
   width: 1px;
@@ -583,4 +589,15 @@ code {
   button[aria-pressed="true"] { text-decoration: underline; }
   :focus-visible { outline: 2px solid Highlight !important; }
   #bar { forced-color-adjust: none; background: Highlight; }
+}
+#licenceText {
+  max-height: 260px;
+  overflow: auto;
+  margin: 14px 0 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font: 11.5px/1.5 Consolas, monospace;
+  white-space: pre-wrap;
+  user-select: text;
 }

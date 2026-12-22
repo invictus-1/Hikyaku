@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const { JSDOM } = require("jsdom");
 const read = p => fs.readFileSync(p, "utf8");
-const page = read("ui/index.html").replace("@SCRIPT@",()=>read("ui/app.js")).replace("@CSS@",()=>read("ui/app.css")).replace("@SCENE@",()=>read("assets/scene.svg"));
+const page = read("ui/index.html").replace("@SCRIPT@",()=>read("ui/app.js")).replace("@CSS@",()=>read("ui/themes.css")+read("ui/app.css")).replace("@SCENE@",()=>read("assets/scene.svg"));
 function launch() {
   const messages=[];
   const {window:w}=new JSDOM(page, {runScripts:"dangerously",beforeParse(w){
@@ -13,7 +13,7 @@ function launch() {
       w.HTMLDialogElement.prototype.close=function(){this.open=false;};
     }
   }});
-  w.receive({init:["BLAKE3","SHA-256"],args:[],cores:32});
+  w.receive({init:["BLAKE3","SHA-256"],add:[]});
   const by=id=>w.document.getElementById(id);
   assert.equal(by("shell").value,"off");
   return {w,by,messages};
@@ -26,7 +26,7 @@ const fixture={paste:["D:\\input\\test.txt"],dest:"D:\\out"};
   by("shell").value="auto";
   w.receive({...fixture,cut:false,auto:true});
   w.receive({accepted:true,policy:"ask"});
-  const stats={phase:["example","Copying"],offset:0,rows:[],bytes:10,total:100,checked:0,
+  const stats={phase:["example","Copying"],bytes:10,total:100,checked:0,
     count:1,success:0,skipped:0,failed:0,workers:1,size:0,reused:0};
   now=1000;
   by("pause").click();
@@ -41,7 +41,7 @@ const fixture={paste:["D:\\input\\test.txt"],dest:"D:\\out"};
   by("cancel").click();
   by("approve").click();
   assert.equal(messages.at(-1).cmd,"cancel");
-  w.receive({collisions:[{source:fixture.paste[0],target:"existing",incoming:32,existing:27}],moving:false});
+  w.receive({count:1,collisions:[{source:fixture.paste[0],target:"existing",incoming:32,existing:27}],moving:false});
   assert(!by("conflicts").open);
   assert.deepEqual(messages.at(-1),{cmd:"resolve",choice:"cancel"});
   now+=5000;
@@ -70,7 +70,7 @@ for (const cut of [false,true]) {
     assert.equal(start.job.conflict,"ask");
     assert.equal(start.job.algorithm,"BLAKE3");
     assert.equal(by("confirm").open,false);
-    w.receive({collisions:[{source:fixture.paste[0],target:"D:\\out\\test.txt",incoming:32,existing:27}],moving:cut});
+    w.receive({count:1,collisions:[{source:fixture.paste[0],target:"D:\\out\\test.txt",incoming:32,existing:27}],moving:cut});
     assert.equal(by("conflicts").open,true);
     w.document.querySelector('[data-choice="'+choice+'"]').click();
     assert.deepEqual(messages.at(-1),{cmd:"resolve",choice});
@@ -87,8 +87,9 @@ for (const cut of [false,true]) {
   assert.equal(by("chooser").open,true);
   by("choose").click();
   w.receive({accepted:true,policy:"ask"});
-  assert.equal(by("confirm").open,true);
-  assert(!messages.some(v=>v.cmd==="start"));
+  // Nothing is lost by this move: the originals go to the Recycle Bin.
+  assert.equal(messages.filter(v=>v.cmd==="start").length,1);
+  assert.equal(messages.find(v=>v.cmd==="start").job.originals,"bin");
   w.close();
 }
 {
@@ -100,12 +101,12 @@ for (const cut of [false,true]) {
   const start=messages.find(v=>v.cmd==="start");
   assert.equal(start.resume,"123-1.job");
   assert.equal(start.fromExplorer,false);
-  assert.equal(start.job.algorithm,"BLAKE3");
+  assert.equal(start.job.algorithm,"Off");
   w.close();
 }
 {
   const {w,by,messages}=launch();
-  w.receive({jobs:[{id:"123-2.job",recheck:true,job:{sources:fixture.paste,destination:fixture.dest,algorithm:"SHA-256",workers:1,conflict:"both",mode:"move"},files:1,completed:1}]});
+  w.receive({jobs:[{id:"123-2.job",closed:true,checkable:1,job:{sources:fixture.paste,destination:fixture.dest,algorithm:"SHA-256",workers:1,conflict:"both",mode:"move"},files:1,completed:1}]});
   const action=by("joblist").querySelector("button");
   assert.equal(action.textContent,"Recheck");
   action.click();
@@ -191,7 +192,7 @@ for (const cut of [false,true]) {
   const {w,by,messages}=launch();
   w.receive({jobs:[{id:"124-1.job",revision:"resume-rev",job:{sources:fixture.paste,destination:fixture.dest,algorithm:"BLAKE3",workers:1,conflict:"replace",mode:"copy"},files:1,completed:0}]});
   by("joblist").querySelector("button").click();
-  assert.match(by("explain").textContent,/previously approved/);
+  assert.match(by("explain").textContent,/files you approved/);
   by("approve").click();
   const start=messages.find(v=>v.cmd==="start");
   assert.equal(start.resume,"124-1.job");
@@ -199,24 +200,100 @@ for (const cut of [false,true]) {
   assert.equal(start.job.conflict,"ask");
   w.close();
 }
-for (const accept of [false,true]) {
+{
+  // An entry leaves the list only after a question, and only that one.
   const {w,by,messages}=launch();
-  w.receive({jobs:[{id:"215-1.job",revision:"inspect-rev",inspectable:true,recheck:false,files:2,completed:1,
-    job:{mode:"move",sources:fixture.paste,destination:fixture.dest,workers:2,algorithm:"BLAKE3",conflict:"replace"}}]});
-  assert.equal(by("joblist").querySelector("button").textContent,"Inspect");
-  by("jobInspect0").click();
-  assert.match(by("explain").textContent,/stay interrupted/);
-  if(accept) by("approve").click();
-  else by("confirm").close();
-  assert(!messages.some(v=>["start","recheck","resolve"].includes(v.cmd)));
-  const requests=messages.filter(v=>v.cmd==="inspect");
-  assert.equal(requests.length,Number(accept));
-  if(accept) {
-    assert.equal(requests[0].resume,"215-1.job");
-    assert.equal(requests[0].revision,"inspect-rev");
-    assert.equal(requests[0].job.mode,"test");
-    assert.equal(requests[0].manifest,null);
-  }
+  const job={mode:"move",sources:fixture.paste,destination:fixture.dest,workers:2,algorithm:"BLAKE3",conflict:"replace"};
+  by("recovery").click();
+  w.receive({jobs:[{id:"215-1.job",revision:"a",files:2,completed:1,job},{id:"214-1.job",problem:"Damaged"}],request:messages.at(-1).request});
+  const remove=()=>[...by("joblist").querySelectorAll("button")].filter(b=>b.textContent==="Remove");
+  remove()[0].click();
+  assert.match(by("explain").textContent,/Finished copies and originals stay/);
+  by("confirm").close();
+  assert(!messages.some(v=>v.cmd==="forget"));
+  remove()[0].click();
+  by("approve").click();
+  assert.deepEqual(messages.at(-1),{cmd:"forget",id:"215-1.job"});
+  w.receive({forgot:"215-1.job"});
+  assert.equal(by("joblist").childElementCount,1);
+  remove()[0].click();
+  by("approve").click();
+  assert.deepEqual(messages.at(-1),{cmd:"forget",id:"214-1.job"});
+  w.close();
+}
+{
+  // Deleting for good is always asked, never remembered. The rest is.
+  const {w,by,messages}=launch();
+  const set=(id,value)=>{by(id).value=value;by(id).onchange();};
+  w.receive({add:fixture.paste,dest:fixture.dest});
+  assert.equal(by("dest").textContent,fixture.dest);
+  assert(by("after").hidden);
+  w.document.querySelector('[data-mode="move"]').click();
+  assert(!by("after").hidden);
+  set("originals","keep");
+  set("conflict","skip");
+  const kept=messages.filter(v=>v.cmd==="choices").at(-1).choices;
+  assert.deepEqual(kept,{algorithm:"BLAKE3",conflict:"skip",originals:"keep",workers:"0"});
+  set("originals","delete");
+  assert.equal(messages.filter(v=>v.cmd==="choices").at(-1).choices.originals,"keep");
+  by("go").click();
+  assert(by("confirm").open);
+  assert(!messages.some(v=>v.cmd==="start"));
+  assert.match(by("explain").textContent,/deleted for good/);
+  // Another transfer starts from Explorer: the question goes, and can't be answered later.
+  const late=by("approve").onclick;
+  w.receive({...fixture,cut:false,auto:false});
+  by("choose").click();
+  w.receive({accepted:true,policy:"ask"});
+  assert(!by("confirm").open);
+  late();
+  assert.equal(messages.filter(v=>v.cmd==="start").length,1);
+  assert.equal(messages.find(v=>v.cmd==="start").job.originals,"bin");
+  w.close();
+}
+{
+  // Damaged or unsafe saved choices change nothing.
+  const {w,by}=launch();
+  w.receive({init:["BLAKE3"],theme:"nothing",add:[],choices:{algorithm:"Off",conflict:"replace",originals:"delete",workers:"-1",extra:1}});
+  assert.equal(w.document.body.className,"pine");
+  assert.equal(by("conflict").value,"ask");
+  assert.equal(by("originals").value,"bin");
+  assert.equal(by("algorithm").value,"BLAKE3");
+  assert.equal(by("workers").value,"0");
+  w.close();
+}
+{
+  // Failures first, in parts, and tried again.
+  const {w,by,messages}=launch();
+  w.receive({add:fixture.paste,dest:fixture.dest});
+  by("go").click();
+  w.receive({done:true,clean:false});
+  w.receive({generation:1,stats:{phase:["",""],bytes:9,total:10,checked:9,count:3,success:1,skipped:1,failed:1,
+    size:3,reused:0,problem:"b.txt: Another program has it open",farewell:null}});
+  assert.equal(by("percent").textContent,"100.0%");
+  assert.equal(by("headline").textContent,"Needs attention");
+  assert.match(by("path").textContent,/b\.txt/);
+  by("report").click();
+  let ask=messages.at(-1);
+  assert.deepEqual([ask.cmd,ask.kind,ask.offset],["rows","failed",0]);
+  w.receive({rows:[{source:"C:\\old",status:"Failed",detail:"stale"}],offset:0,kind:"all",more:false,request:ask.request-1});
+  assert(!by("items").textContent.includes("stale"));
+  w.receive({rows:[{source:"C:\\b<b>.txt",target:"",status:"Failed",hash:"",detail:"Open elsewhere"}],offset:0,kind:"failed",more:true,request:ask.request});
+  assert.match(by("items").textContent,/Failed · b<b>\.txt/);
+  assert(!by("more").hidden);
+  by("more").click();
+  assert.equal(messages.at(-1).offset,1);
+  by("details").close();
+  assert(!by("retry").hidden);
+  by("retry").click();
+  assert.deepEqual(messages.at(-1),{cmd:"retry"});
+  w.receive({retry:{id:"9-1.job",revision:"r"}});
+  const again=messages.filter(v=>v.cmd==="start").at(-1);
+  assert.equal(again.resume,"9-1.job");
+  assert.equal(again.revision,"r");
+  w.receive({done:true,clean:true});
+  w.receive({retry:null});
+  assert.equal(messages.filter(v=>v.cmd==="start").length,2);
   w.close();
 }
 for(const result of ["pass","stop","hold","skipped","error"]) {
@@ -225,7 +302,7 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
   for (const [i,name] of ["first","second","third"].entries()) {
     w.receive({add:["D:\\in\\"+name]});
     w.receive({dest:"D:\\out\\"+name});
-    by("workers").value=i+1;
+    by("workers").value=i?"2":"48";
     by("algorithm").value=i===1 ? "SHA-256" : "BLAKE3";
     by("enqueue").click();
   }
@@ -266,7 +343,7 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
     by("runQueue").click();
   }
   assert.equal(starts()[1].job.destination,"D:\\out\\first");
-  assert.equal(starts()[1].job.workers,1);
+  assert.equal(starts()[1].job.workers,48);
   assert(!starts()[1].fromExplorer);
   w.close();
 }
@@ -289,7 +366,7 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
 }
 {
   const {w,by,messages}=launch();
-  const row=(n)=>({id:n+"-1.job",revision:"rev-"+n,recheck:true,files:1,completed:1,job:{
+  const row=(n)=>({id:n+"-1.job",revision:"rev-"+n,closed:true,checkable:1,files:1,completed:1,job:{
     mode:"copy",algorithm:"BLAKE3",workers:1,conflict:"skip",
     sources:["C:\\incoming\\first.txt","C:\\incoming\\second-"+n+".txt"],destination:"D:\\output"}});
   by("recovery").click();

@@ -115,11 +115,7 @@ impl<'a> Ctx<'a> {
         kept: String,
     ) -> io::Result<Self> {
         let test = root.as_os_str().is_empty();
-        let volume = if test {
-            None
-        } else {
-            Some(Volume::of(&root)?)
-        };
+        let volume = if test { None } else { Some(Volume::of(&root)?) };
         let root_name = match &volume {
             Some(v) if !v.remote() => paths::plain_name(&guard_dir(&root)?)?,
             _ => vec![],
@@ -252,6 +248,9 @@ impl InOrder {
     }
 }
 
+/// Gets a buffer, the number of the block, where it begins and how long it is.
+type Work<'a> = dyn Fn(&Lane, &mut Block, usize, u64, usize) -> io::Result<()> + Sync + 'a;
+
 /// Runs `work` for every block of a file on up to `lanes` threads. The first
 /// error stops them all.
 fn blocks(
@@ -259,7 +258,7 @@ fn blocks(
     lanes: usize,
     size: u64,
     stop: &AtomicBool,
-    work: &(dyn Fn(&Lane, &mut Block, usize, u64, usize) -> io::Result<()> + Sync),
+    work: &Work<'_>,
 ) -> io::Result<()> {
     let count = size.div_ceil(BLOCK as u64);
     let next = AtomicU64::new(0);
@@ -839,14 +838,14 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
             let path = stream_path(&part, name);
             let to = match Direct::create(&path, true) {
                 // Left over from the interruption. Its content is written anew.
-                Err(e) if reuse && e.kind() == io::ErrorKind::AlreadyExists => {
-                    Direct(OpenOptions::new()
+                Err(e) if reuse && e.kind() == io::ErrorKind::AlreadyExists => Direct(
+                    OpenOptions::new()
                         .read(true)
                         .write(true)
                         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
                         .custom_flags(FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING)
-                        .open(&path)?)
-                }
+                        .open(&path)?,
+                ),
                 other => other?,
             };
             to.0.set_len(round_up(*len))?;
@@ -891,7 +890,16 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
         // The new name has to survive a power cut as well.
         ctx.commit.write_out(&out.0)?;
         ctx.commit.settle(&out.0)?;
-        Ok(ctx.finished(index, item, &opened, target, proofs.hash, streams, detail, lost))
+        Ok(ctx.finished(
+            index,
+            item,
+            &opened,
+            target,
+            proofs.hash,
+            streams,
+            detail,
+            lost,
+        ))
     })();
     if result.is_err() && !named.get() {
         discard(ctx, &out, recorded);
@@ -1058,7 +1066,10 @@ fn check_small(ctx: &Ctx, desk: &mut Desk, s: &mut Staged) -> io::Result<()> {
         return Err(issue("The copy has the wrong length"));
     }
     let mut tries = 0;
-    while len > 0 {
+    if len == 0 {
+        return Ok(());
+    }
+    loop {
         s.out.read(&desk.lane, &mut desk.page, 0, len)?;
         if desk.page[..len] == desk.batch[s.at..s.at + len] {
             break;

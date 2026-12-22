@@ -679,7 +679,9 @@ fn prepare(
             || job.expected.len() != hasher(&job.algorithm, false).finish().len()
             || !job.expected.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err(issue("This checksum doesn't belong to the chosen algorithm"));
+        return Err(issue(
+            "This checksum doesn't belong to the chosen algorithm",
+        ));
     }
     let root = if test {
         PathBuf::new()
@@ -778,7 +780,9 @@ fn prepare(
         c.phase(src, "Looking through");
         if moving
             && let Some(v) = &volume
-            && src.parent().is_some_and(|p| Volume::of(p).is_ok_and(|s| s.same(v)))
+            && src
+                .parent()
+                .is_some_and(|p| Volume::of(p).is_ok_and(|s| s.same(v)))
             && fs::symlink_metadata(root.join(rel))
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         {

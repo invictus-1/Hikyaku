@@ -232,7 +232,9 @@ fn read(file: &mut File) -> io::Result<Saved> {
         || !NAMES.contains(&head.job.algorithm.as_str()) && head.job.algorithm != "Off"
         || matches!(head.job.mode, Mode::Test)
         || items.iter().any(|i| !i.src.is_absolute() || !safe(&i.rel))
-        || folders.iter().any(|f| !f.src.is_absolute() || !safe(&f.rel))
+        || folders
+            .iter()
+            .any(|f| !f.src.is_absolute() || !safe(&f.rel))
         || states
             .values()
             .any(|s| s.done.as_ref().is_some_and(|d| !safe(&d.target)))

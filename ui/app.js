@@ -19,6 +19,7 @@ const icons = {
   plus: "M12 4v16M4 12h16",
   folder: "M2 6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z M2 10h20",
   list: "M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1",
+  history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3.5 2",
   right: "M3 12h17M14 5l7 7-7 7",
   pause: "M7 5v14M17 5v14",
   play: "M6 4v16l13-8z",
@@ -60,11 +61,9 @@ let sources = [],
   finished = false,
   paused = false,
   stopping = false,
-  report = [],
   pending,
   err,
   stats,
-  limit = 100,
   timer,
   toastTimer;
 let start, last, previous, history, rate, ticks, pausedAt;
@@ -83,7 +82,7 @@ function toast(s) {
   toastTimer = setTimeout(() => (el.hidden = true), 4500);
 }
 function theme(t) {
-  if (!["pine", "dusk", "snow"].includes(t)) t = "pine";
+  if (![...document.querySelectorAll("[data-theme]")].some((el) => el.dataset.theme === t)) t = "pine";
   document.body.className = t;
   document
     .querySelectorAll("[data-theme]")
@@ -94,6 +93,7 @@ function theme(t) {
     });
 }
 by("gear").onclick = () => by("settings").showModal();
+by("licencesOpen").onclick = () => send("licences");
 by("updatesOpen").onclick = () => {
   by("updates").showModal();
   send("refreshUpdates");
@@ -127,7 +127,7 @@ function updateSettings(u) {
 by("shell").onchange = (e) => {
   const setting = e.target.value;
   text("shellHelp", setting === "auto"
-    ? "Copies and cuts start automatically. Moves retain originals under recovery names. You choose how to handle conflicts. Resets on exit."
+    ? "Copies and cuts start automatically. After a move, the originals go to the Recycle Bin. You choose what happens to existing files. Resets on exit."
     : "Applies to supported folders while Hikyaku is open or minimized. Resets on exit.");
   send("shell", { on: setting !== "off", auto: setting === "auto" });
 };
@@ -145,7 +145,22 @@ document.querySelectorAll("[data-mode]").forEach(
       render();
     }),
 );
-by("algorithm").onchange = render;
+// Safe choices are kept for the next start. "Off" and "Delete for good" never are.
+let choices = { algorithm: "BLAKE3", conflict: "ask", originals: "bin", workers: "0" };
+function applyChoices(saved) {
+  for (const [key, value] of Object.entries(saved || {}))
+    if (key in choices && value !== "Off" && value !== "delete" && [...by(key).options].some((o) => o.value === value))
+      choices[key] = value;
+  for (const [key, value] of Object.entries(choices)) by(key).value = value;
+}
+for (const key of Object.keys(choices))
+  by(key).onchange = () => {
+    if (!["Off", "delete"].includes(by(key).value)) {
+      choices[key] = by(key).value;
+      send("choices", { choices });
+    }
+    render();
+  };
 let manifest = "", exportable = false, generation = 0;
 let waitingCount = 0;
 let queued = [], autoNext = false, queueJob = false, completedCopies = 0;
@@ -228,7 +243,6 @@ by("enqueue").onclick = () => {
   if (mode !== "copy" || running || finished || !sources.length) return toast("Choose files for a copy first.");
   if (!destination) return pick("destination");
   const job = currentJob();
-  if (!job) return;
   if (job.algorithm === "Off" || job.conflict === "newer")
     return toast("Use verification and Ask, Skip or Keep both for queued copies.");
   queued.push(job);
@@ -243,6 +257,12 @@ by("runQueue").onclick = () => {
   autoNext = true;
   nextCopy();
 };
+// An older transfer can have another number of threads than the list offers.
+function setWorkers(n) {
+  const list = by("workers"), value = String(n);
+  if (![...list.options].some((o) => o.value === value)) list.add(new Option(value + " at once", value));
+  list.value = value;
+}
 function nextCopy() {
   const job = queued.shift();
   sources = job.sources;
@@ -250,7 +270,7 @@ function nextCopy() {
   mode = "copy";
   by("algorithm").value = job.algorithm;
   by("conflict").value = job.conflict;
-  by("workers").value = job.workers;
+  setWorkers(job.workers);
   render();
   startJob(null,false,false,false,true);
   drawQueue();
@@ -266,10 +286,11 @@ function render() {
   });
   by("target").hidden = by("collision").hidden = test;
   by("match").hidden = !test;
+  by("after").hidden = !move;
   by("enqueue").hidden = mode !== "copy";
   const a = by("algorithm");
   if (a.value === "Off" && mode !== "copy") a.value = "BLAKE3";
-  if (a.lastChild) a.lastChild.disabled = mode !== "copy";
+  if (by("noCheck")) by("noCheck").disabled = mode !== "copy";
   by("list").hidden = !n;
   text(
     "srcTitle",
@@ -280,12 +301,16 @@ function render() {
   text(
     "hint",
     move
-      ? "Verified move keeps a recovery copy beside each original."
+      ? {
+          bin: "An original goes to the Recycle Bin only after its copy was read back and matched.",
+          keep: "Each copy is read back and compared. The originals stay where they are.",
+          delete: "An original is deleted only after its copy was read back and matched.",
+        }[by("originals").value]
       : test
         ? manifest ? "Select one folder and the list’s algorithm. Only listed files are checked." : "Calculate checksums without writing any files."
         : a.value === "Off"
-          ? "Read-back is off. Copies will be unverified."
-          : "Read back each copy and compare its checksum.",
+          ? "The copies won’t be read back and compared."
+          : "Each copy is read back from the drive and compared.",
   );
   text("go", test && manifest ? "Verify list" : "Start " + mode);
   icon(by("go"), "right");
@@ -307,62 +332,89 @@ document.onkeydown = (e) => {
     send("clipboard");
   }
 };
-function details(files) {
+let rows = [], moreRows = false, rowsRequest = 0, showingFiles = false;
+// The report comes in parts: a transfer can have a million files.
+function askRows(fresh) {
+  if (fresh) {
+    rows = [];
+    moreRows = false;
+  }
+  send("rows", { kind: by("kind").value, offset: rows.length, request: ++rowsRequest });
+}
+function gotRows(v) {
+  if (v.request !== rowsRequest || v.offset !== rows.length || showingFiles) return;
+  rows.push(...v.rows);
+  moreRows = v.more;
+  drawRows();
+}
+function row(root, title, bad) {
+  const el = document.createElement("div");
+  el.className = "item";
+  const put = (tag, s, cls = "") => {
+    const child = document.createElement(tag);
+    child.textContent = s;
+    child.className = cls;
+    el.append(child);
+    return child;
+  };
+  root.append(el);
+  return { put, title: () => put("b", title, bad ? "bad" : "") };
+}
+function drawRows() {
+  const root = by("items"), kind = by("kind").value;
+  root.replaceChildren();
+  for (const r of rows) {
+    const { put, title } = row(root, r.status + " · " + leaf(r.source), r.status === "Failed");
+    title();
+    if (r.detail) put("div", r.detail, r.status === "Failed" ? "bad" : "sub");
+    put("div", clean(r.source) + (r.target ? " → " + clean(r.target) : ""), "sub");
+    if (r.hash) put("code", r.hash);
+  }
+  if (!rows.length) row(root, "").put("div", kind === "all" ? "Nothing finished yet." : "No files of this kind.", "sub");
+  by("more").hidden = !moreRows;
+  text("shownCount", rows.length ? rows.length + (moreRows ? " shown, more below" : " shown") : "");
+}
+function drawFiles(limit = 200) {
   const root = by("items");
   root.replaceChildren();
-  const data = files ? sources : report;
-  const rowCount = files ? data.length : stats?.size || 0;
-  text("detailTitle", (files ? "Selection" : "File report") + " · " + rowCount);
+  text("detailTitle", "Selection · " + sources.length);
+  for (const [i, path] of sources.slice(0, limit).entries()) {
+    const { put, title } = row(root, leaf(path));
+    put("button", "Remove").onclick = () => {
+      sources.splice(i, 1);
+      render();
+      drawFiles(limit);
+    };
+    title();
+    put("div", clean(path), "sub");
+  }
+  by("more").hidden = sources.length <= limit;
+  by("more").onclick = () => drawFiles(limit + 200);
+}
+function details(files) {
+  showingFiles = files;
   by("clear").hidden = !files;
+  by("reportTools").hidden = files;
   by("save").hidden = files || running;
   by("exportList").hidden = files || running || !exportable;
-  by("more").hidden = rowCount <= limit;
-  by("more").onclick = () => {
-    limit += 100;
-    if (!files && report.length < Math.min(limit, rowCount)) poll();
-    else details(files);
-  };
-  for (const [i, r] of data.slice(0, limit).entries()) {
-    const row = document.createElement("div");
-    row.className = "item";
-    function put(tag, s, cls = "") {
-      const el = document.createElement(tag);
-      el.textContent = s;
-      el.className = cls;
-      row.append(el);
-      return el;
-    }
-    if (files) {
-      put("button", "Remove").onclick = () => {
-        sources.splice(i, 1);
-        render();
-        details(true);
-      };
-      put("b", leaf(r));
-      put("div", r, "sub");
-    } else {
-      put("b", r.status + " · " + leaf(r.source), r.status === "Failed" ? "bad" : "");
-      put("div", clean(r.source) + (r.target ? " → " + clean(r.target) : ""), "sub");
-      if (r.hash) put("code", r.hash);
-      if (r.detail) put("div", r.detail, "sub");
-    }
-    root.append(row);
+  if (files) drawFiles();
+  else {
+    text("detailTitle", "File report");
+    by("more").onclick = () => askRows(false);
+    // What needs attention comes first.
+    by("kind").value = finished && stats?.failed ? "failed" : "all";
+    askRows(true);
   }
   if (!by("details").open) by("details").showModal();
 }
-by("list").onclick = () => {
-  limit = 100;
-  details(true);
-};
+by("kind").onchange = () => askRows(true);
+by("list").onclick = () => details(true);
 by("clear").onclick = () => {
   sources = [];
   render();
   by("details").close();
 };
-by("report").onclick = () => {
-  limit = 100;
-  details(false);
-};
+by("report").onclick = () => details(false);
 by("save").onclick = () => send("save", { algorithm: by("algorithm").value });
 function confirmAction(q, why, fn) {
   text("question", q);
@@ -376,16 +428,14 @@ function confirmAction(q, why, fn) {
   };
 }
 function currentJob() {
-  const workers = Number(by("workers").value);
-  if (!Number.isSafeInteger(workers) || workers < 0)
-    return toast("Enter a whole number of workers in Settings.");
   return {
     sources: [...sources],
     destination,
-    workers,
+    workers: Number(by("workers").value),
     mode,
     algorithm: by("algorithm").value,
     conflict: by("conflict").value,
+    originals: mode === "move" ? by("originals").value : "bin",
     expected: mode === "test" ? by("expected").value.trim() : "",
   };
 }
@@ -395,11 +445,12 @@ function startJob(saved = null,automatic = false, audit = false, fromExplorer = 
   if (!sources.length) return toast("Add files or folders first.");
   if (mode !== "test" && !destination) return pick("destination");
   const job = currentJob();
-  if (!job) return;
   if (mode==="copy" && job.algorithm==="Off" && job.conflict==="newer") return toast("Select verification to replace older files.");
   const list = mode==="test" && !audit && !resume ? manifest : "";
   if (list && sources.length!==1) return toast("Select exactly one folder for this checksum list.");
   const begin = () => {
+    // Another transfer can have started while the question was open.
+    if (running) return toast("Another transfer is active.");
     running = true;
     generation++;
     exportable = false;
@@ -413,13 +464,11 @@ function startJob(saved = null,automatic = false, audit = false, fromExplorer = 
     drawQueue();
     rechecking = audit;
     finished = paused = stopping = false;
-    report = [];
     err = null;
     history = [];
     previous = rate = ticks = 0;
-    limit = 100;
     start = last = performance.now();
-    by("home").hidden = by("again").hidden = true;
+    by("home").hidden = by("again").hidden = by("retry").hidden = true;
     by("progress").hidden = by("pause").hidden = by("cancel").hidden = false;
     by("pause").disabled = by("cancel").disabled = false;
     text("pause", "Pause");
@@ -431,23 +480,23 @@ function startJob(saved = null,automatic = false, audit = false, fromExplorer = 
     by("copied").firstChild.textContent = mode === "test" ? "Tested" : "Copied";
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
-    const command = audit === "inspect" ? "inspect" : audit ? "recheck" : "start";
+    const command = audit ? "recheck" : "start";
     send(command, { job, resume, revision: saved?.revision, fromExplorer, manifest:list || null });
     poll();
     timer = setInterval(poll, 180);
   };
   if (resume || (automatic && job.conflict==="ask" && job.algorithm==="BLAKE3")) begin();
-  else if (mode === "move" || (mode === "copy" && job.conflict === "newer"))
+  else if ((mode === "move" && job.originals === "delete") || job.conflict === "newer")
     confirmAction(
-      mode === "move" ? "Move with recovery?" : "Replace older files?",
-      (mode === "move"
-        ? "Each verified source is renamed beside its original location. This keeps a recovery copy and uses space on the source drive. Folders remain.\n\n"
+      job.originals === "delete" && mode === "move" ? "Delete the originals after the move?" : "Replace older files?",
+      (mode === "move" && job.originals === "delete"
+        ? "Each original is deleted for good once its copy was read back and matched. It won’t be in the Recycle Bin.\n\n"
         : "") +
         (job.conflict === "newer"
-          ? "Existing older versions will be kept beside the new files.\n\n"
+          ? "Older files with the same names go to a folder “Replaced files” in the destination.\n\n"
           : "") +
         "Destination\n" +
-        destination,
+        clean(destination),
       begin,
     );
   else begin();
@@ -495,6 +544,18 @@ by("recovery").onclick = () => {
   loadJobs(null);
 };
 by("olderJobs").onclick = () => loadJobs(olderJobs);
+function removeButton(id, why) {
+  const b = document.createElement("button");
+  b.textContent = "Remove";
+  b.onclick = () => confirmAction("Remove from the list?", why, () => send("forget", {id}));
+  return b;
+}
+function forgot(id) {
+  jobIndex.get(id)?.card.remove();
+  jobIndex.delete(id);
+  filterJobs();
+  by("jobSearch").focus();
+}
 function recovery({jobs: rows, request, older, historyError}) {
   const dialog = by("jobs");
   if (running || (request != null && (!dialog.open || request !== waitingHistory))) return;
@@ -521,25 +582,30 @@ function recovery({jobs: rows, request, older, historyError}) {
   const canFocus = append && [more, document.body, dialog].includes(document.activeElement);
   olderJobs = older || null;
   more.hidden = !olderJobs;
-  for (const {id,revision,job,files,completed,problem,recheck,inspectable} of rows) {
+  for (const {id,revision,job,files,completed,problem,closed,checkable} of rows) {
     const card = document.createElement("div");
     if (jobIndex.has(id)) continue;
     card.className = "item";
     card.setAttribute("role", "listitem");
-    card.dataset.kind = problem ? "problem" : recheck ? "closed" : "open";
+    card.dataset.kind = problem ? "problem" : closed ? "closed" : "open";
     const search = [id, problem, job?.mode, job?.algorithm, job?.destination, ...(job?.sources || [])];
     jobIndex.set(id, {card, search: search.join(" ").toLowerCase()});
     if (problem) {
       card.tabIndex = 0;
       card.textContent = "Unavailable · " + id + " · " + problem;
+      const actions = document.createElement("div");
+      actions.className = "jobActions";
+      actions.append(removeButton(id, "This entry can’t be read. No files are changed."));
+      card.prepend(actions);
       list.append(card);
       continue;
     }
     const button = document.createElement("button");
-    button.textContent = recheck ? "Recheck" : "Resume";
+    button.textContent = closed ? "Recheck" : "Resume";
+    button.hidden = closed && !checkable;
     const info = document.createElement("b");
-    const algorithm = job.algorithm === "Off" ? "BLAKE3" : job.algorithm;
-    info.textContent = [job.mode === "move" ? "Move" : "Copy", algorithm, recheck ? files + " verified" : completed + " / " + files + " finished"].join(" · ");
+    const algorithm = job.algorithm;
+    info.textContent = [job.mode === "move" ? "Move" : "Copy", algorithm === "Off" ? "Not verified" : algorithm, closed ? files + (files === 1 ? " file" : " files") : completed + " of " + files + " finished"].join(" · ");
     const stamp = Number(id.split("-")[0]) / 1e6;
     if (stamp > 1e12 && stamp <= 8.64e15) {
       const when = document.createElement("time");
@@ -558,43 +624,34 @@ function recovery({jobs: rows, request, older, historyError}) {
     info.id = "jobInfo" + row;
     route.id = "jobRoute" + row;
     button.setAttribute("aria-labelledby", [button.id, info.id, route.id].join(" "));
-    function inspectSaved(interrupted) {
-      const message = interrupted
-        ? "Only paths with saved checksums will be checked. A planned backup or retained original may still be at its original name. No files will be moved and the job will stay interrupted."
-        : "Check verified destinations, retained originals and previous versions with recorded checksums. Nothing will be changed.";
-      confirmAction(interrupted ? "Inspect interrupted job?" : "Recheck saved checksums?",
-        fullRoute() + "\n\n" + message, () => {
-          dialog.close();
-          sources = job.sources;
-          destination = job.destination;
-          mode = "test";
-          by("algorithm").value = algorithm;
-          by("expected").value = "";
-          render();
-          startJob({id,revision}, false, interrupted ? "inspect" : true);
-        });
+    function recheckSaved() {
+      confirmAction("Recheck the copies?", fullRoute() + "\n\nEvery copy is read and compared with its saved checksum. Nothing is changed.", () => {
+        dialog.close();
+        sources = job.sources;
+        destination = job.destination;
+        mode = "test";
+        by("algorithm").value = algorithm;
+        by("expected").value = "";
+        render();
+        startJob({id,revision}, false, true);
+      });
     }
-    if (!recheck && inspectable) {
-      const inspect = document.createElement("button");
-      inspect.id = "jobInspect" + row;
-      inspect.textContent = "Inspect";
-      inspect.setAttribute("aria-labelledby", [inspect.id, info.id, route.id].join(" "));
-      inspect.onclick = () => inspectSaved(true);
-      actions.append(inspect);
-    }
-    actions.append(button);
+    actions.append(button, removeButton(id, fullRoute() + "\n\n" + (closed
+      ? "Only the entry goes, with its saved checksums. Copies and originals stay."
+      : "The transfer can’t be resumed after this. Its unfinished copies are removed. Finished copies and originals stay.")));
     card.append(actions,info,route);
     button.onclick = () => {
-      if (recheck) return inspectSaved(false);
-      const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older and retain backups",replace:"Replace previously approved files and keep backups"}[job.conflict];
+      if (closed) return recheckSaved();
+      const policy = {skip:"Skip existing",both:"Keep both",newer:"Replace older files, keep them aside",replace:"Replace the files you approved, keep them aside"}[job.conflict];
       confirmAction("Resume " + job.mode + "?", fullRoute() + "\n\n" + policy + " · " + algorithm +
-        (job.mode==="move" ? "\nVerified sources are renamed to recovery copies." : "") +
-        "\nCompleted files with saved checksums are rechecked before unfinished transfers begin.", () => {
+        (job.mode==="move" ? "\n" + {bin:"Originals go to the Recycle Bin once their copies are proven.",delete:"Originals are deleted for good once their copies are proven.",keep:"Originals stay where they are."}[job.originals || "bin"] : "") +
+        "\nFinished files are kept. Everything else is copied.", () => {
           dialog.close();
           sources = job.sources;
           destination = job.destination;
           mode = job.mode;
-          by("workers").value = job.workers;
+          setWorkers(job.workers);
+          by("originals").value = job.originals || "bin";
           // Replace is a saved decision, never a selectable policy for a new job.
           // Resume reads the approved identities and policy from the native journal.
           by("conflict").value = job.conflict === "replace" ? "ask" : job.conflict;
@@ -615,8 +672,9 @@ function recovery({jobs: rows, request, older, historyError}) {
     if (canFocus) focus.focus();
   }
 }
+const reads = () => mode !== "test" && by("algorithm").value !== "Off";
 function poll() {
-  send("stats", { generation, offset: report.length, rows: report.length < Math.max(500, limit) });
+  send("stats", { generation, paused, verify: reads() });
 }
 by("pause").onclick = () => {
   paused = !paused;
@@ -632,7 +690,7 @@ by("pause").onclick = () => {
 by("cancel").onclick = () =>
   confirmAction(
     "Stop transfer?",
-    "Completed files stay in place. Resume unfinished copies from Recovery after starting a new transfer.",
+    "Finished files stay. You can go on later from Recovery.",
     () => {
       if (!running) return;
       stopping = true;
@@ -650,8 +708,9 @@ by("again").onclick = () => {
   sources = [];
   by("expected").value = "";
   mode = "copy";
-  by("conflict").value = "ask";
+  applyChoices();
   setList("");
+  fly(0);
   text("headline", "New transfer");
   text("announcement", "");
   render();
@@ -667,17 +726,27 @@ function size(n) {
   return n.toFixed(i && n < 100 ? 1 : 0) + " " + units[i];
 }
 function duration(seconds) {
-  return seconds < 60
+  return seconds >= 3600
+    ? Math.floor(seconds / 3600) + "h " + Math.floor((seconds % 3600) / 60) + "m"
+    : seconds < 60
     ? Math.ceil(seconds) + "s"
     : Math.floor(seconds / 60) + "m " + Math.ceil(seconds % 60) + "s";
 }
+// The crane in the header is as far as the transfer is.
+const fly = (percent) => by("crane").style.setProperty("--way", percent ? percent * 2.3 - 110 + "px" : "0px");
+function farewell(f) {
+  if (!f) return "";
+  const n = (x) => x + (x === 1 ? " original" : " originals"), kind = by("originals").value;
+  const gone = !f.gone ? "" : n(f.gone) + (kind === "delete" ? " deleted. " : f.gone === 1 ? " is in the Recycle Bin. " : " are in the Recycle Bin. ");
+  return gone + (!f.kept ? "" : n(f.kept) + (f.kept === 1 ? " stays" : " stay") + " where " + (f.kept === 1 ? "it is" : "they are") + (f.why && kind !== "keep" ? ": " + f.why : "."));
+}
 function update(s) {
+  const grown = !stats || stats.size !== s.size;
   stats = s;
-  if (s.offset === report.length) report.push(...s.rows);
   const now = performance.now(),
     dt = (now - last) / 1000,
     done = s.bytes + s.checked,
-    verify = mode !== "test" && by("algorithm").value !== "Off",
+    verify = reads(),
     total = s.total * (verify ? 2 : 1);
   const elapsed = ((paused ? pausedAt : now) - start) / 1000;
   if (paused) previous = done;
@@ -699,10 +768,10 @@ function update(s) {
       by("area").setAttribute("d", path + " V85 H0 Z");
     }
   }
-  const ok = finished && !err && !s.failed,
-    percent = ok ? 100 : total ? Math.min(99.9, (done * 100) / total) : 0;
+  const percent = finished && !err ? 100 : total ? Math.min(99.9, (done * 100) / total) : 0;
   text("percent", percent.toFixed(1) + "%");
   by("bar").style.width = percent + "%";
+  fly(Math.max(1, percent));
   by("bar").parentElement.setAttribute("aria-valuenow",percent.toFixed(1));
   text(
     "speed",
@@ -727,7 +796,7 @@ function update(s) {
         : s.skipped
           ? "Finished with skips"
           : mode === "test"
-            ? (rechecking === "inspect" ? "Saved checksums match" : rechecking ? "Recheck complete" : "Test complete")
+            ? (rechecking ? "The copies are intact" : "Test complete")
             : "Transfer complete"
     : stopping
       ? "Stopping…"
@@ -747,14 +816,17 @@ function update(s) {
   by("phase").title = by("phase").textContent;
   by("path").title = text(
     "path",
-    finished && s.failed
-      ? report.find((r) => r.status === "Failed")?.detail || "See file report"
-      : clean(s.phase[0]),
+    finished ? (s.failed ? s.problem || "See the file report" : farewell(s.farewell)) : clean(s.phase[0]),
   );
-  text("summary", by("algorithm").value + "  ·  " + s.workers + (s.workers === 1 ? " worker" : " workers") + (s.reused ? "  ·  " + size(s.reused) + " reused" : ""));
-  if (finished && report.length < s.size && report.length < Math.max(500, limit) && s.rows.length)
-    poll();
-  if (by("details").open && s.rows.length) details(false);
+  text("summary", (by("algorithm").value === "Off" ? "Not verified" : by("algorithm").value) + (s.reused ? "  ·  " + size(s.reused) + " were already there" : ""));
+  by("retry").hidden = !finished || !s.failed || mode === "test" || rechecking;
+  if (by("details").open && !showingFiles && grown && !moreRows) askRows(false);
+}
+by("retry").onclick = () => send("retry");
+function retry(saved) {
+  if (running || !finished) return;
+  if (!saved) return toast("This transfer isn’t in Recovery any more. Start it again.");
+  startJob(saved);
 }
 function dismiss(what) {
   by("chooser").close();
@@ -770,7 +842,8 @@ function choose(policy) {
 function accepted(policy,valid) {
   const p = pending;
   if (!p) return;
-  if (by("chooser").open) by("chooser").close();
+  // A question about another transfer must not outlive this one.
+  for (const id of ["chooser", "confirm"]) if (by(id).open) by(id).close();
   pending = null;
   if (!valid) return toast("Clipboard or Explorer folder changed. Paste again.");
   if (finished) by("again").click();
@@ -778,6 +851,7 @@ function accepted(policy,valid) {
   destination = p.dest;
   mode = p.cut ? "move" : "copy";
   by("conflict").value = policy;
+  by("originals").value = "bin";
   by("algorithm").value = "BLAKE3";
   render();
   startJob(null, Boolean(p.auto && policy==="ask" && by("shell").value==="auto"), false, true);
@@ -790,13 +864,12 @@ function resolveConflict(choice) {
 }
 document.querySelectorAll("[data-choice]").forEach(el=>el.onclick=()=>resolveConflict(el.dataset.choice));
 by("conflicts").oncancel = (event) => {event.preventDefault();resolveConflict("cancel")};
-function showConflicts(rows,moving) {
-  text("duplicates", rows.length===1?"A file already exists":rows.length+" files already exist");
-  const same = rows.some(r=>r.source===r.target);
+function showConflicts({collisions: rows, count, same, moving}) {
+  text("duplicates", count===1?"A file already exists":count.toLocaleString()+" files already exist");
   document.querySelector('[data-choice="replace"]').hidden=same || by("algorithm").value==="Off";
   text("collisionInfo","Choose for all listed files. Keep both adds a number to the incoming file. " +
-    (same?"A file cannot replace itself.":by("algorithm").value==="Off"?"Replacement requires verification.":"Replace retains the old version beside the new one.")+
-    (moving?" Verified moves keep a recovery copy. Skipped sources stay in place.":""));
+    (same?"A file cannot replace itself.":by("algorithm").value==="Off"?"Replacement requires verification.":"Replace keeps the old versions in a folder “Replaced files” in the destination.")+
+    (moving?" Skipped originals stay where they are.":""));
   const list=by("duplicatesList");
   list.replaceChildren();
   for(const r of rows){
@@ -811,6 +884,12 @@ function showConflicts(rows,moving) {
     card.append(name,info);
     list.append(card);
   }
+  if (count > rows.length) {
+    const more = document.createElement("div");
+    more.className = "item sub";
+    more.textContent = "And " + (count - rows.length).toLocaleString() + " more.";
+    list.append(more);
+  }
   by("conflicts").showModal();
   list.scrollTop = 0;
 }
@@ -818,19 +897,32 @@ window.receive = (v) => {
   if (v.confirmExit) {
     if (!by("confirm").open) confirmAction("Leave the queue?", queued.length + " waiting copies will leave the queue. No files will be changed.", () => send("exitQueue"));
   } else if (v.updates) updateSettings(v.updates);
+  else if (v.licences) {
+    text("licenceText", v.licences);
+    if (!by("licences").open) by("licences").showModal();
+  }
   else if (v.init) {
-    for (const name of [...v.init, "Off"]) by("algorithm").add(new Option(name, name));
+    const group = (label, names) => {
+      const g = document.createElement("optgroup");
+      g.label = label;
+      for (const name of names) g.append(new Option(name, name));
+      by("algorithm").add(g);
+    };
+    const best = ["BLAKE3", "SHA-256", "SHA-512", "MD5"].filter((n) => v.init.includes(n));
+    group("Usual", best);
+    group("All others", v.init.filter((n) => !best.includes(n)));
+    const off = new Option("Off · don’t check the copies", "Off");
+    off.id = "noCheck";
+    by("algorithm").add(off);
     theme(v.theme);
-    text(
-      "cpu",
-      "0 tunes concurrency to storage and workload across " +
-        v.cores +
-        " logical processors. Set a positive number to override.",
-    );
-    add(v.args);
+    applyChoices(v.choices);
+    if (v.add?.length) add(v.add);
+    else render();
+    if (v.warn) toast(v.warn);
+    if (v.settings) by("gear").click();
   } else if (v.collisions) {
     if (stopping || !running) return send("resolve", {choice:"cancel"});
-    showConflicts(v.collisions,v.moving);
+    showConflicts(v);
   }
   else if ("accepted" in v) accepted(v.policy,v.accepted);
   else if (v.jobs || v.historyError) recovery(v);
@@ -846,16 +938,22 @@ window.receive = (v) => {
       "route",
       v.paste[0] + (v.paste.length > 1 ? " + " + (v.paste.length - 1) + " more" : "") + "\n→ " + v.dest,
     );
-    text("choose", "Hikyaku · " + (v.cut ? "Move with recovery" : "Copy and verify"));
+    text("choose", "Hikyaku · " + (v.cut ? "Move and verify" : "Copy and verify"));
     icon(by("choose"), "shield");
     by("chooser").showModal();
   } else if (v.manifest) {
     if (mode==="test" && !running && !finished) setList(v.manifest);
-  } else if (v.add) add(v.add);
-  else if (v.dest) {
-    if (running || finished) return;
-    destination = v.dest;
-    render();
+  } else if (v.rows) gotRows(v);
+  else if (v.forgot) forgot(v.forgot);
+  else if ("retry" in v) retry(v.retry);
+  else if ("over" in v) by("paths").classList.toggle("over", v.over && !running && !finished);
+  else if (v.add || v.dest) {
+    if (v.add?.length) add(v.add);
+    if (v.dest && !running && !finished) {
+      destination = v.dest;
+      render();
+    }
+    if (v.warn) toast(v.warn);
   } else if (v.warn) toast(v.warn);
   else if (v.done) {
     clearInterval(timer);
@@ -876,6 +974,8 @@ window.receive = (v) => {
       if (queued.length) toast("Queue held · " + queued.length + " waiting");
       drawQueue();
     }
+    // Results can still change at the end: a verified file becomes a moved one.
+    if (by("details").open && !showingFiles) details(false);
     by("again").hidden = false;
     if ([document.body, by("pause"), by("cancel")].includes(document.activeElement)
         && !document.querySelector("dialog[open]")) by("again").focus();

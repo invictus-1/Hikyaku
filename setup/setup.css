@@ -1,0 +1,222 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    14px "Segoe UI Variable Text",
+    "Segoe UI",
+    sans-serif;
+  user-select: none;
+}
+#scene,
+#air {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#air {
+  pointer-events: none;
+}
+#scene * {
+  transition:
+    fill 0.6s,
+    stroke 0.6s,
+    stop-color 0.6s;
+}
+#crane * {
+  transition: none;
+}
+.bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  display: flex;
+  z-index: 2;
+}
+.spacer {
+  flex: 1;
+}
+button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--btn);
+  height: 42px;
+  padding: 0 20px;
+  cursor: pointer;
+  transition:
+    filter 0.12s,
+    transform 0.12s;
+}
+button:hover {
+  filter: brightness(1.12);
+}
+button:active {
+  transform: translateY(1px);
+}
+button:disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.primary {
+  background: var(--accent);
+  color: var(--on);
+  border: 0;
+  padding: 0 28px;
+}
+.bar button {
+  width: 46px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--title);
+}
+.bar button:hover {
+  background: color-mix(in srgb, var(--title) 16%, transparent);
+}
+.bar #close:hover {
+  background: #c42b3a;
+  color: #fff;
+}
+.bar svg {
+  width: 17px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  fill: none;
+}
+main {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 352px;
+  padding: 40px 0 36px 42px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+main > * {
+  animation: rise 0.7s both cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+main > :nth-child(2) {
+  animation-delay: 0.08s;
+}
+main > :nth-child(3) {
+  animation-delay: 0.16s;
+}
+main > :nth-child(n + 4) {
+  animation-delay: 0.24s;
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+.mark {
+  font:
+    44px/1.1 "Yu Mincho",
+    serif;
+  color: var(--accent);
+}
+h1 {
+  margin: 6px 0 8px;
+  font:
+    600 33px "Segoe UI Variable Display",
+    "Segoe UI",
+    sans-serif;
+  letter-spacing: -0.6px;
+  color: var(--title);
+}
+p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+#lead {
+  min-height: 63px;
+  overflow-wrap: anywhere;
+}
+#lead.bad {
+  color: var(--error);
+}
+label {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  margin: 1px 0 0;
+  flex: none;
+}
+small {
+  display: block;
+  color: var(--muted);
+}
+#looks {
+  display: flex;
+  gap: 9px;
+  margin-top: 18px;
+}
+#looks button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  background:
+    radial-gradient(circle at 62% 40%, var(--sun2) 5px, transparent 5.5px),
+    linear-gradient(var(--sky1), var(--sky2) 60%, var(--m4));
+}
+#looks button[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.end {
+  display: flex;
+  gap: 10px;
+  margin-top: 26px;
+}
+#note {
+  font-size: 12px;
+  margin-top: 16px;
+}
+#track {
+  height: 6px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+  margin-top: 22px;
+}
+#fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--accent);
+}
+@media (forced-colors: active) {
+  #scene,
+  #air {
+    display: none;
+  }
+}
