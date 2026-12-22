@@ -40,7 +40,14 @@ Every kind of drive gets its own way of working: many files at once on an SSD, o
 
 ## Installation
 
-There is no public release yet. You can [build it yourself](#build). The setup installs for your Windows account only, without an administrator. The same program under the name **Portable** runs without being installed.
+1. Download `Hikyaku-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Hikyaku/releases/latest) and open it.
+2. Choose a look, and whether you want it on the desktop. It installs for your Windows account only, without an administrator.
+
+Hikyaku isn't signed with a paid certificate, so Windows may warn you the first time. Choose **More info**, then **Run anyway**.
+
+To update, run a newer setup. To remove Hikyaku, use Windows' Installed apps. Your files are never touched by either.
+
+**Without installing:** `Hikyaku-Portable-<version>.exe` is the same program. You can also [build it yourself](#build).
 
 Windows needs the Microsoft Edge WebView2 Runtime to draw the window. Windows 11 has it.
 
@@ -63,6 +70,6 @@ runs the tests that only write below `local\tests`. Those that move, replace or 
 
 ## Licence
 
-Hikyaku is free software under the [GNU General Public License, version 3 only](LICENSE). It comes without any warranty. The parts of others keep [their own licences](licenses/THIRD-PARTY.txt), which you also find in the settings.
+Hikyaku is free software under the [GNU General Public License, version 3 only](LICENSE), with [additional terms](ADDITIONAL-TERMS.md): you may use, study, change and share it, but not pass it off as your own. It comes without any warranty. The parts of others keep [their own licences](licenses/THIRD-PARTY.txt), which you also find in the settings.
 
 Found a way it could lose or damage a file, or do something it shouldn't? Please read [Security](SECURITY.md).
