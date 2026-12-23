@@ -199,13 +199,15 @@ fn numbers(v: &str) -> Vec<u32> {
     v.split(['.', '-']).map_while(|n| n.parse().ok()).collect()
 }
 
-/// Other starts of the program at `exe`, and their windows.
+/// Other starts of the program at `exe`, and their windows. Not the helpers nobody sees: the program's event loop
+/// has one that counts as visible, and asked to close, it goes and Hikyaku hangs with its window still there.
 fn open_windows(exe: &Path) -> Vec<(HWND, u32)> {
     unsafe extern "system" fn each(window: HWND, list: isize) -> i32 {
         let mut id = 0;
         unsafe {
             GetWindowThreadProcessId(window, &mut id);
-            if IsWindowVisible(window) != 0 && id != GetCurrentProcessId() {
+            let helper = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
+            if IsWindowVisible(window) != 0 && !helper && id != GetCurrentProcessId() {
                 (*(list as *mut Vec<(HWND, u32)>)).push((window, id));
             }
         }
