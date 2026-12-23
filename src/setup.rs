@@ -35,6 +35,7 @@ use wry::{WebViewBuilder, WebViewBuilderExtWindows};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const EXE: &str = "Hikyaku.exe";
 const REPARSE: u32 = 0x400;
+#[cfg(test)]
 const NO_WINDOW: u32 = 0x0800_0000;
 
 unsafe extern "C" {
@@ -153,8 +154,6 @@ enum Stop {
     Open,
     Newer,
     Link,
-    /// Windows or an antivirus doesn't let the new program run.
-    Blocked,
     Other(String),
 }
 impl Stop {
@@ -164,7 +163,6 @@ impl Stop {
             Self::Open => 2,
             Self::Newer => 3,
             Self::Link => 4,
-            Self::Blocked => 5,
         }
     }
     fn text(&self) -> String {
@@ -172,7 +170,6 @@ impl Stop {
             Self::Open => "Hikyaku is still open. Let its transfer finish or stop it, close the window, then try again.".into(),
             Self::Newer => "A newer Hikyaku is installed already. Remove it first if you really want this older one.".into(),
             Self::Link => "Hikyaku’s folder or shortcut is a link to somewhere else, so nothing was changed.".into(),
-            Self::Blocked => "Windows or your antivirus didn’t let the new program start, so everything is as it was before.".into(),
             Self::Other(s) => s.clone(),
         }
     }
@@ -269,7 +266,8 @@ fn digest(file: &mut File) -> io::Result<blake3::Hash> {
         };
     }
 }
-/// Copies `me` beside its place, reads it back, and proves that it starts.
+/// Copies `me` beside its place and reads it back. It isn't started: what runs here is the very same file,
+/// and a setup that starts its own copy unseen is what malware does (Bitdefender took Hikyaku and Seikatsu away, 2026-12-23).
 fn stage(place: &Place, me: &Path) -> Result<(), Stop> {
     let to = place.fresh();
     let write = || -> io::Result<()> {
@@ -296,35 +294,7 @@ fn stage(place: &Place, me: &Path) -> Result<(), Stop> {
     };
     gone(&to)
         .and_then(|()| write())
-        .map_err(other("Hikyaku couldn’t be written."))?;
-    if starts(&to) {
-        Ok(())
-    } else {
-        Err(Stop::Blocked)
-    }
-}
-/// `--self-check` opens nothing and ends by itself.
-fn starts(exe: &Path) -> bool {
-    let start = || {
-        Command::new(exe)
-            .arg("--self-check")
-            .creation_flags(NO_WINDOW)
-            .spawn()
-    };
-    let Ok(mut child) = patient(start) else {
-        return false;
-    };
-    let end = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < end {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => break,
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    false
+        .map_err(other("Hikyaku couldn’t be written."))
 }
 
 struct Installed {
@@ -872,16 +842,20 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_cant_start_changes_nothing() {
+    fn nothing_is_started_by_an_installation() {
+        let code = include_str!("setup.rs").split("mod tests").next().unwrap();
+        assert_eq!(code.matches("Command::new").count(), 1, "only `open`, when the person asks for it");
+    }
+
+    #[test]
+    fn a_program_that_cant_be_read_changes_nothing() {
         let (base, place) = made_up("blocked");
         install(&place, &harmless(), None, &|_| ()).unwrap();
         let before = fs::read(place.exe()).unwrap();
-        let broken = base.join("broken.exe");
-        fs::write(&broken, "not a program").unwrap();
-        assert_eq!(
-            install(&place, &broken, None, &|_| ()).err(),
-            Some(Stop::Blocked)
-        );
+        assert!(matches!(
+            install(&place, &base.join("gone.exe"), None, &|_| ()).err(),
+            Some(Stop::Other(_))
+        ));
         assert_eq!(fs::read(place.exe()).unwrap(), before);
         assert!(!place.fresh().exists());
         forget_corner(&place);
