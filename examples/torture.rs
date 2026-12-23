@@ -13,7 +13,7 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io,
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
@@ -80,6 +80,31 @@ fn powershell(line: &str) {
         .status()
         .unwrap();
     assert!(done.success(), "{line}");
+}
+
+/// A PowerShell that has everything loaded and waits: starting one takes longer than the whole transfer on a slow PC, and then
+/// the drive would go when there is nothing left to interrupt.
+struct Ready(Child);
+impl Ready {
+    fn new(prepare: &str, line: &str) -> Self {
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!("$ErrorActionPreference = 'Stop'; {prepare} | Out-Null; [Console]::Out.WriteLine('ready'); [void][Console]::In.ReadLine(); {line}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said.trim(), "ready");
+        Self(child)
+    }
+    fn go(mut self) {
+        self.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert!(self.0.wait().unwrap().success(), "pulling the drive");
+    }
 }
 
 struct Round {
@@ -275,9 +300,13 @@ fn main() {
                 code => assert!(code == 0 || code == 3, "resume with room again"),
             }
         } else if let Some(image) = how.strip_prefix("pull=") {
+            let pull = Ready::new(
+                &format!("Get-DiskImage -ImagePath '{image}'"),
+                &format!("Dismount-DiskImage -ImagePath '{image}'"),
+            );
             let mut child = r.start(originals);
             sleep(Duration::from_millis(chance.below(500)));
-            powershell(&format!("Dismount-DiskImage -ImagePath '{image}'"));
+            pull.go();
             if child.try_wait().unwrap().is_none() || finish(child) != 0 {
                 cuts += 1;
             }

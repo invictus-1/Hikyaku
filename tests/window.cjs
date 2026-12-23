@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { JSDOM } = require("jsdom");
 const read = p => fs.readFileSync(p, "utf8");
 const page = read("ui/index.html").replace("@SCRIPT@",()=>read("ui/app.js")).replace("@CSS@",()=>read("ui/themes.css")+read("ui/app.css")).replace("@SCENE@",()=>read("assets/scene.svg"));
+let through=0;
 function launch() {
   const messages=[];
   const {window:w}=new JSDOM(page, {runScripts:"dangerously",beforeParse(w){
@@ -14,6 +15,9 @@ function launch() {
     }
   }});
   w.receive({init:["BLAKE3","SHA-256"],add:[]});
+  // One line for each window that came through all its checks, for the test program to count.
+  const close=w.close.bind(w);
+  w.close=()=>{close();console.log("ok   window "+(++through));};
   const by=id=>w.document.getElementById(id);
   assert.equal(by("shell").value,"off");
   return {w,by,messages};

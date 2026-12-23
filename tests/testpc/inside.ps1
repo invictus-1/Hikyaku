@@ -1,13 +1,16 @@
 # One part of Hikyaku's hardest checks, inside a throwaway Windows PC. Never on a PC with files of value.
 #   & C:\mine\inside.ps1 <engine|drives|full|pull|share|crash1|crash2|crash3> [rounds]
-param([string]$Part, [int]$Rounds = 12)
-$ErrorActionPreference = 'Continue'; $me = 'C:\mine'; $clock = [Diagnostics.Stopwatch]::StartNew()
-New-Item -ItemType Directory -Force C:\t | Out-Null
+# box.ps1 runs several at the same time, each with a folder (-At) and drive letters of its own (-Letters: NTFS, exFAT, FAT32), and
+# drives, full and pull even by the kind of drive (-Only).
+param([string]$Part, [int]$Rounds = 12, [string]$Tools = 'C:\mine', [string]$At = 'C:\t', [string]$Letters = 'VXF', [string]$Only = 'ntfs exfat fat32')
+$ErrorActionPreference = 'Continue'; $me = $Tools; $clock = [Diagnostics.Stopwatch]::StartNew(); $V, $X, $F = [string[]][char[]]$Letters
+New-Item -ItemType Directory -Force $At | Out-Null
+$kinds = @(@($V, 'ntfs'), @($X, 'exfat'), @($F, 'fat32') | ? { $Only -match $_[1] })
 function Say($ok, $what, $more = '') { '{0,-4} {1}  {2}  ({3} s)' -f $(if ($ok) { 'OK' } else { 'BAD' }), $what, $more, [math]::Round($clock.Elapsed.TotalSeconds, 1); $clock.Restart() }
 # A drive of its own: a disk image with one volume.
 function Drive($letter, $fs, $mb = 1500) {
-  "create vdisk file=C:\t\$letter.vhdx maximum=$mb type=expandable`nselect vdisk file=C:\t\$letter.vhdx`nattach vdisk`ncreate partition primary`nformat fs=$fs quick`nassign letter=$letter" | Out-File C:\t\dp.txt -Encoding ascii
-  $o = diskpart /s C:\t\dp.txt | Out-String
+  "create vdisk file=$At\$letter.vhdx maximum=$mb type=expandable`nselect vdisk file=$At\$letter.vhdx`nattach vdisk`ncreate partition primary`nformat fs=$fs quick`nassign letter=$letter" | Out-File $At\dp.txt -Encoding ascii
+  $o = diskpart /s $At\dp.txt | Out-String
   if (-not (Test-Path "${letter}:\")) { "BAD  no $fs drive: $o" }
 }
 function Torture($what, $from, $to, $rounds, $how, $end = 'delete') {
@@ -34,37 +37,40 @@ function Dead-Now { $w = $false; $r = 0; [void][Dead]::RtlAdjustPrivilege(19, $t
 
 switch ($Part) {
   'engine' {
-    Drive V ntfs
-    $env:HIKYAKU_TESTS = 'C:\t\base'; $env:HIKYAKU_OTHER = 'V:\'; New-Item -ItemType Directory -Force C:\t\base | Out-Null
-    Push-Location C:\t; $o = & "$me\lib.exe" --include-ignored --skip paths::tests 2>&1 | Out-String; $code = $LASTEXITCODE; Pop-Location
+    Drive $V ntfs
+    $env:HIKYAKU_TESTS = "$At\base"; $env:HIKYAKU_OTHER = "${V}:\"; New-Item -ItemType Directory -Force $At\base | Out-Null
+    Push-Location $At; $o = & "$me\lib.exe" --include-ignored --skip paths::tests 2>&1 | Out-String; $code = $LASTEXITCODE; Pop-Location
     Say ($code -eq 0) 'the engine''s own tests, moves and replacements included' (($o -split "`n" | Select-String 'test result|FAILED|panicked') -join ' / ')
-    Torture replace C:\t\a V:\b $Rounds kill
-    Torture replace C:\t\a C:\t\b $Rounds kill
+    Torture replace $At\a ${V}:\b $Rounds kill
+    Torture replace $At\a $At\b $Rounds kill
   }
   'drives' {
-    Drive V ntfs; Drive X exfat; Drive F fat32
-    Torture move C:\t\a V:\b $Rounds kill bin
-    Torture move C:\t\a V:\b $Rounds kill
-    Torture move C:\t\a C:\t\b $Rounds kill
-    foreach ($d in 'X', 'F') { Torture move C:\t\a "${d}:\b" ([int]($Rounds / 2)) kill; Torture replace C:\t\a "${d}:\b" ([int]($Rounds / 3)) kill; Torture move "${d}:\a" C:\t\b ([int]($Rounds / 3)) kill }
-    $bin = @((New-Object -ComObject Shell.Application).Namespace(10).Items()).Count; Say ($bin -gt 0) 'originals are in the Recycle Bin' "$bin things there"
+    foreach ($d in $kinds) { Drive $d[0] $d[1] }
+    if ($Only -match 'ntfs') {
+      Torture move $At\a ${V}:\b $Rounds kill bin
+      Torture move $At\a ${V}:\b $Rounds kill
+      Torture move $At\a $At\b $Rounds kill
+    }
+    foreach ($d in $kinds | ? { $_[1] -ne 'ntfs' } | % { $_[0] }) { Torture move $At\a "${d}:\b" ([int]($Rounds / 2)) kill; Torture replace $At\a "${d}:\b" ([int]($Rounds / 3)) kill; Torture move "${d}:\a" $At\b ([int]($Rounds / 3)) kill }
+    if ($Only -match 'ntfs') { $bin = @((New-Object -ComObject Shell.Application).Namespace(10).Items()).Count; Say ($bin -gt 0) 'originals are in the Recycle Bin' "$bin things there" }
   }
   'full' {
-    Drive V ntfs; Drive X exfat; Drive F fat32
-    foreach ($d in 'V', 'X', 'F') { Torture move C:\t\a "${d}:\b" ([int]($Rounds / 3)) full; Torture replace C:\t\a "${d}:\b" ([int]($Rounds / 3)) full }
+    foreach ($d in $kinds) { Drive $d[0] $d[1] }
+    foreach ($d in $kinds | % { $_[0] }) { Torture move $At\a "${d}:\b" ([int]($Rounds / 3)) full; Torture replace $At\a "${d}:\b" ([int]($Rounds / 3)) full }
   }
   'pull' {
-    Drive V ntfs; Drive X exfat
-    foreach ($d in 'V', 'X') { Torture move C:\t\a "${d}:\b" $Rounds "pull=C:\t\$d.vhdx"; Torture replace C:\t\a "${d}:\b" ([int]($Rounds / 2)) "pull=C:\t\$d.vhdx" }
+    $kinds = @($kinds | ? { $_[1] -ne 'fat32' }); foreach ($d in $kinds) { Drive $d[0] $d[1] }
+    foreach ($d in $kinds | % { $_[0] }) { Torture move $At\a "${d}:\b" $Rounds "pull=$At\$d.vhdx"; Torture replace $At\a "${d}:\b" ([int]($Rounds / 2)) "pull=$At\$d.vhdx" }
   }
   'share' {
-    New-Item -ItemType Directory -Force C:\t\share | Out-Null; New-SmbShare hk C:\t\share -FullAccess Everyone | Out-Null
-    $s = "\\$env:COMPUTERNAME\hk"
-    Torture move C:\t\a "$s\b" $Rounds kill; Torture replace C:\t\a "$s\b" ([int]($Rounds / 2)) kill
-    $list = Tree C:\t\share\from 5 1
-    $j = & "$me\trial.exe" move "$s\from" C:\t\got BLAKE3 0 skip bin C:\t\jobs 2>&1 | Out-String
-    if (-not (Test-Path C:\t\got)) { New-Item -ItemType Directory C:\t\got | Out-Null; $j = & "$me\trial.exe" move "$s\from" C:\t\got BLAKE3 0 skip bin C:\t\jobs 2>&1 | Out-String }
-    Say ((Whole C:\t\got\from $list) -eq 300 -and (Whole C:\t\share\from $list) -eq 300) 'a share has no Recycle Bin, so the originals stay' $j.Trim()
+    New-Item -ItemType Directory -Force $At\share | Out-Null; New-SmbShare hk $At\share -FullAccess Everyone | Out-Null
+    $s = "\\$(if (Get-NetAdapter -Physical -ErrorAction Ignore | ? Status -eq Up) { $env:COMPUTERNAME } else { '127.0.0.1' })\hk"   # a PC without a network knows itself by number only
+    for ($i = 0; $i -lt 100 -and -not (Test-Path $s); $i++) { Start-Sleep -m 200 }
+    Torture move $At\a "$s\b" $Rounds kill; Torture replace $At\a "$s\b" ([int]($Rounds / 2)) kill
+    $list = Tree $At\share\from 5 1
+    $j = & "$me\trial.exe" move "$s\from" $At\got BLAKE3 0 skip bin $At\jobs 2>&1 | Out-String
+    if (-not (Test-Path $At\got)) { New-Item -ItemType Directory $At\got | Out-Null; $j = & "$me\trial.exe" move "$s\from" $At\got BLAKE3 0 skip bin $At\jobs 2>&1 | Out-String }
+    Say ((Whole $At\got\from $list) -eq 300 -and (Whole $At\share\from $list) -eq 300) 'a share has no Recycle Bin, so the originals stay' $j.Trim()
   }
   # Windows stops dead right after Hikyaku said that a copy is finished.
   'crash1' {
