@@ -171,10 +171,25 @@ impl Round {
     fn resume(&self) -> Child {
         trial().arg("resume").arg(&self.jobs).spawn().unwrap()
     }
+    /// Everything at the destination. On a full exFAT drive Windows left a whole
+    /// folder out of its lists for about a minute (2026-12-23), though every file in
+    /// it was there and right. What a list lacks is asked for by its name as well.
+    fn there(&self) -> Files {
+        let mut there = all(&self.dst);
+        for rel in self.new.keys().chain(self.old.keys()) {
+            if !there.contains_key(rel)
+                && let Ok(bytes) = fs::read(self.dst.join(rel))
+            {
+                println!("not in Windows' list, but there: {}", rel.display());
+                there.insert(rel.clone(), blake3::hash(&bytes));
+            }
+        }
+        there
+    }
     /// Nothing is lost, and what looks finished is finished.
     fn check(&self, away: bool) {
         let here = all(self.src.parent().unwrap());
-        let there = all(&self.dst);
+        let there = self.there();
         for (rel, hash) in &self.new {
             let left = here.get(rel) == Some(hash);
             let arrived = there.get(rel) == Some(hash);
@@ -201,7 +216,7 @@ impl Round {
     }
     fn arrived(&self, originals: &str) {
         self.check(false);
-        let there = all(&self.dst);
+        let there = self.there();
         for (rel, hash) in &self.new {
             assert_eq!(there.get(rel), Some(hash), "MISSING {}", rel.display());
         }
@@ -352,7 +367,7 @@ impl Round {
             .sum()
     }
     fn arrives_not(&self) -> bool {
-        let there = all(&self.dst);
+        let there = self.there();
         self.new
             .iter()
             .any(|(rel, hash)| there.get(rel) != Some(hash))
