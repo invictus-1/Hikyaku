@@ -1,0 +1,42 @@
+{
+  "{n} files": [
+    "{n} file",
+    "{n} files"
+  ],
+  "{n} files already exist": [
+    "A file already exists",
+    "{n} files already exist"
+  ],
+  "{n} interrupted transfers can’t be resumed then.": [
+    "One interrupted transfer can’t be resumed then.",
+    "{n} interrupted transfers can’t be resumed then."
+  ],
+  "{n} items selected": [
+    "{n} item selected",
+    "{n} items selected"
+  ],
+  "{n} originals are in the Recycle Bin.": [
+    "{n} original is in the Recycle Bin.",
+    "{n} originals are in the Recycle Bin."
+  ],
+  "{n} originals deleted.": [
+    "{n} original deleted.",
+    "{n} originals deleted."
+  ],
+  "{n} originals stay where they are.": [
+    "{n} original stays where it is.",
+    "{n} originals stay where they are."
+  ],
+  "{n} parts came back wrong from the drive and were written again. Consider checking that drive.": [
+    "{n} part came back wrong from the drive and was written again. Consider checking that drive.",
+    "{n} parts came back wrong from the drive and were written again. Consider checking that drive."
+  ],
+  "{n} transfers loaded": [
+    "{n} transfer loaded",
+    "{n} transfers loaded"
+  ],
+  "{n} waiting copies will leave the queue. No files will be changed.": [
+    "{n} waiting copy will leave the queue. No files will be changed.",
+    "{n} waiting copies will leave the queue. No files will be changed."
+  ]
+}

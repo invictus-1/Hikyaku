@@ -2,8 +2,8 @@ use std::{
     path::PathBuf,
     ptr::null_mut,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
+        Arc,
     },
     thread,
 };
@@ -55,12 +55,10 @@ mod tests {
     #[ignore = "requires a focused Explorer fixture tab and HIKYAKU_TEST_VIEW"]
     fn focused_folder() {
         let expected = PathBuf::from(std::env::var_os("HIKYAKU_TEST_VIEW").unwrap());
-        assert!(
-            expected
-                .canonicalize()
-                .unwrap()
-                .starts_with(std::path::Path::new("local").canonicalize().unwrap())
-        );
+        assert!(expected
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::path::Path::new("local").canonicalize().unwrap()));
         let frame = unsafe { explorer_focus() };
         assert!(!frame.is_null(), "Focus the test file pane");
         let pane = unsafe { explorer_view(frame) };
@@ -311,9 +309,10 @@ pub fn listen(
                             send(Ok(p));
                         }
                     } else {
-                        send(Err(
-                            "Could not resolve this folder. Use Explorer’s Paste menu.".into(),
-                        ))
+                        send(Err(hikyaku::words::tr(
+                            "Could not resolve this folder. Use Explorer’s Paste menu.",
+                        )
+                        .into()))
                     }
                 }
             }
@@ -324,7 +323,10 @@ pub fn listen(
             if want && !active {
                 active = RegisterHotKey(null_mut(), 1, MOD_CONTROL | MOD_NOREPEAT, 0x56) != 0;
                 if !active && !warned {
-                    send(Err("Ctrl+V is already registered by another app.".into()));
+                    send(Err(hikyaku::words::tr(
+                        "Ctrl+V is already registered by another app.",
+                    )
+                    .into()));
                     warned = true;
                 }
             } else if !want && active {

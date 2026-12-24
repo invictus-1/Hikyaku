@@ -4,7 +4,11 @@ mod shell;
 mod updates;
 #[cfg(test)]
 mod window_tests;
-use hikyaku::{hash::NAMES, transfer::*};
+use hikyaku::{
+    hash::NAMES,
+    transfer::*,
+    words::{self, sentences, tr},
+};
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -53,7 +57,7 @@ fn chosen(paths: &[PathBuf]) -> Value {
     let good = paths.iter().filter_map(|p| p.to_str()).collect::<Vec<_>>();
     let mut v = json!({ "add": good });
     if good.len() < paths.len() {
-        v["warn"] = "A name with characters Windows can't show was left out. Rename it first, or choose the folder it is in.".into();
+        v["warn"] = tr("A name with characters Windows can't show was left out. Rename it first, or choose the folder it is in.").into();
     }
     v
 }
@@ -103,7 +107,18 @@ fn window_html() -> String {
             ),
         )
         .replace("@SCENE@", include_str!("../assets/scene.svg"))
-        .replace("@SCRIPT@", include_str!("../ui/app.js"))
+        .replace(
+            "@SCRIPT@",
+            concat!(include_str!("../ui/words.js"), include_str!("../ui/app.js")),
+        )
+        .replace("@WORDS@", &words::json())
+}
+/// The language chosen in Settings. Empty means the same as Windows, and so does anything unknown.
+fn chosen_language() -> String {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Hikyaku")
+        .and_then(|k| k.get_value("Language"))
+        .unwrap_or_default()
 }
 fn main() {
     // Portable package smoke test. Never start WebView, IPC, update checks or Explorer.
@@ -133,14 +148,17 @@ fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
+    // The setup speaks the language of Windows.
+    words::speak("");
     if let Some(mode) = std::env::current_exe()
         .ok()
         .and_then(|exe| setup::mode(&words, &exe))
     {
         std::process::exit(setup::run(mode, words.iter().any(|a| a == "--silent")));
     }
+    words::speak(&chosen_language());
     if !setup::can_draw() {
-        return setup::tell(setup::CANT_DRAW);
+        return setup::tell(tr(setup::CANT_DRAW));
     }
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = window_builder()
@@ -277,7 +295,7 @@ impl App {
     }
     fn close(&mut self) {
         if self.running {
-            self.warn("Stop the transfer before closing.");
+            self.warn(tr("Stop the transfer before closing."));
         } else if self.waiting {
             self.show(json!({"confirmExit":true}));
         } else {
@@ -327,7 +345,7 @@ impl App {
             }
             Msg::Paste(p) => {
                 if self.running || self.pending.is_some() {
-                    return self.warn("Another transfer is active. Paste again when ready.");
+                    return self.warn(tr("Another transfer is active. Paste again when ready."));
                 }
                 self.front();
                 self.show(json!({"paste":p.files,"dest":p.target,"cut":p.cut,"auto":self.automatic && (p.copy||p.cut)}));
@@ -362,7 +380,7 @@ impl App {
         match v["cmd"].as_str().unwrap_or("") {
             "previewReminder" => {
                 if !updates::preview() {
-                    self.warn("Windows is busy or a reminder is already visible. Try again later.");
+                    self.warn(tr("Windows is busy or a reminder is already visible. Try again later."));
                 }
             }
             cmd @ ("check" | "prefs" | "releases" | "refreshUpdates") => self.update(cmd, v),
@@ -379,12 +397,21 @@ impl App {
                 first["init"] = json!(NAMES);
                 first["theme"] = saved("Theme").into();
                 first["choices"] = choices;
+                first["language"] = saved("Language").into();
                 first["settings"] = std::env::args_os().any(|a| a == "--settings").into();
                 self.show(first);
                 self.update("tick", &Value::Null);
                 self.window.set_visible(true);
             }
             "theme" => self.save("Theme", v["theme"].as_str()),
+            "language" => {
+                let chosen = v["language"].as_str().unwrap_or("");
+                self.save("Language", Some(chosen));
+                words::speak(chosen);
+                let words = serde_json::from_str::<Value>(&words::json()).unwrap_or_default();
+                self.show(json!({ "words": words }));
+                self.show(self.updates.shown());
+            }
             "choices" => self.save("Choices", Some(&v["choices"].to_string())),
             "drag" => {
                 let _ = self.window.drag_window();
@@ -413,7 +440,7 @@ impl App {
                     && cmd == "explorer"
                     && !shell::fallback(&p)
                 {
-                    self.warn("Clipboard or folder changed. Paste again in Explorer.");
+                    self.warn(tr("Clipboard or folder changed. Paste again in Explorer."));
                 }
                 self.busy.store(false, Relaxed);
             }
@@ -427,7 +454,7 @@ impl App {
             }
             "clipboard" => match shell::clipboard() {
                 Some(p) => self.show(chosen(&p.files)),
-                None => self.warn("Copy files in Explorer first."),
+                None => self.warn(tr("Copy files in Explorer first.")),
             },
             "pick" => {
                 let kind = v["kind"].as_str().unwrap_or("").to_owned();
@@ -435,7 +462,7 @@ impl App {
                 self.beside(move || {
                     let one = |key: &str, p: PathBuf| match p.to_str() {
                         Some(p) => json!({ key: p }),
-                        None => json!({"warn":"This name has characters Windows can't show. Rename it first."}),
+                        None => json!({"warn":tr("This name has characters Windows can't show. Rename it first.")}),
                     };
                     match kind.as_str() {
                         "manifest" => dialog.pick_file().map(|p| one("manifest", p)),
@@ -453,7 +480,7 @@ impl App {
                     let page = folder(dir.as_deref()).and_then(|d| history_page(d, before.as_deref()));
                     Some(match page {
                         Ok(page) => json!({"jobs":page.jobs,"older":page.older,"request":request}),
-                        Err(e) => json!({"historyError":format!("Cannot read transfer history. {e}"),"request":request}),
+                        Err(e) => json!({"historyError":sentences(&[tr("Cannot read transfer history."), &e.to_string()]),"request":request}),
                     })
                 });
             }
@@ -463,7 +490,7 @@ impl App {
                 self.beside(move || {
                     Some(match folder(dir.as_deref()).and_then(|d| forget(d, &id)) {
                         Ok(()) => json!({ "forgot": id }),
-                        Err(e) => json!({"warn":format!("The entry stays in the list. {e}")}),
+                        Err(e) => json!({"warn":sentences(&[tr("The entry stays in the list."), &e.to_string()])}),
                     })
                 });
             }
@@ -514,7 +541,7 @@ impl App {
                     save_as(
                         dialog,
                         &format!("checksums.{ext}"),
-                        "Checksum list saved",
+                        tr("Checksum list saved"),
                         |p| export_manifest(&c, p),
                     )
                 });
@@ -524,7 +551,7 @@ impl App {
                 let algorithm = v["algorithm"].clone();
                 let dialog = self.dialog();
                 self.beside(move || {
-                    save_as(dialog, "Hikyaku-report.json", "Report saved", |p| {
+                    save_as(dialog, "Hikyaku-report.json", tr("Report saved"), |p| {
                         let log = c.log.lock().unwrap();
                         let farewell = c.farewell.lock().unwrap();
                         let mut f = File::create_new(p)?;
@@ -610,11 +637,11 @@ impl App {
     }
     fn start(&mut self, v: &Value) {
         if self.running {
-            return self.warn("Another transfer is active.");
+            return self.warn(tr("Another transfer is active."));
         }
         let audit = v["cmd"] == "recheck";
         let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else {
-            return self.show(json!({"done":true,"error":"Invalid transfer settings"}));
+            return self.show(json!({"done":true,"error":tr("Invalid transfer settings")}));
         };
         self.pending = None;
         self.last = Some(job.clone());
@@ -636,7 +663,7 @@ impl App {
         let (c, proxy) = (self.ctl.clone(), self.proxy.clone());
         thread::spawn(move || {
             let result = std::panic::catch_unwind(|| work.run(&c, &proxy))
-                .map_err(|_| "Something unexpected stopped the transfer. Finished files are complete. Open Recovery to go on.".to_owned())
+                .map_err(|_| tr("Something unexpected stopped the transfer. Finished files are complete. Open Recovery to go on.").to_owned())
                 .and_then(|v| v.map_err(|e| e.to_string()));
             let _ = proxy.send_event(Msg::Finish(result.err()));
         });
@@ -647,7 +674,7 @@ fn name(p: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 fn folder(dir: Option<&Path>) -> io::Result<&Path> {
-    dir.ok_or_else(|| io::Error::other("Local app data folder unavailable"))
+    dir.ok_or_else(|| io::Error::other(tr("Local app data folder unavailable")))
 }
 fn save_as(
     dialog: rfd::FileDialog,
@@ -659,7 +686,7 @@ fn save_as(
     Some(json!({"warn":match write(&path) {
         Ok(()) => done.to_owned(),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists =>
-            "That file exists already. Choose another name.".into(),
+            tr("That file exists already. Choose another name.").into(),
         Err(e) => e.to_string(),
     }}))
 }
@@ -691,21 +718,23 @@ impl Work {
         let saved = self.audit || self.resume.is_some();
         let same = |p: &shell::Paste| shell::matches_job(p, &self.job) && shell::current(p);
         if self.explorer && (saved || !self.selection.as_ref().is_some_and(same)) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Clipboard or Explorer folder changed. Paste again.",
-            ));
+            )));
         }
         if let Some(path) = &self.manifest {
             if self.explorer || saved {
-                return Err(io::Error::other("Choose Test to check a checksum list"));
+                return Err(io::Error::other(tr(
+                    "Choose Test to check a checksum list",
+                )));
             }
             return verify_manifest(&self.job, c, path);
         }
         if saved {
             let (Some(id), Some(revision)) = (&self.resume, &self.revision) else {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Open Recovery and choose the transfer again.",
-                ));
+                )));
             };
             let action = if self.audit {
                 RecoveryAction::Recheck
@@ -724,14 +753,14 @@ impl Work {
                     json!({"collisions":listed,"count":rows.len(),"same":same,"moving":moving}),
                     tx,
                 ))
-                .map_err(|_| io::Error::other("Window closed"))?;
+                .map_err(|_| io::Error::other(tr("Window closed")))?;
             let decision = rx.recv().map_err(|_| io::Error::other("Stopped"))?;
             if !matches!(decision, Conflict::Ask)
                 && self.selection.as_ref().is_some_and(|p| !shell::current(p))
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Clipboard or Explorer folder changed during review. Paste again.",
-                ));
+                )));
             }
             Ok(decision)
         })

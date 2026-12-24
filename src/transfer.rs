@@ -1,5 +1,6 @@
 //! Transfers: what is asked for, what it means for each file, and how it ends.
 use crate::hash::{NAMES, hasher};
+use crate::words::{also, count, fill, key, sentences, tenths, tr};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -138,8 +139,16 @@ pub struct Control {
     pub log: Mutex<Vec<Entry>>,
     pub farewell: Mutex<Option<Farewell>>,
 }
-fn issue(s: impl Into<String>) -> io::Error {
+fn issue(text: &'static str) -> io::Error {
+    told(tr(text))
+}
+fn told(s: impl Into<String>) -> io::Error {
     io::Error::other(s.into())
+}
+/// What a stopped transfer ends with. The page knows it by this word and says it in its own language.
+const STOPPED_BY_HAND: &str = "Stopped";
+fn stopped() -> io::Error {
+    told(STOPPED_BY_HAND)
 }
 impl Control {
     pub fn profiled() -> Self {
@@ -175,7 +184,7 @@ impl Control {
     fn stop_for_safety(&self, message: String) -> io::Error {
         let reason = self.safety_error.get_or_init(|| message);
         self.stop();
-        issue(reason.clone())
+        told(reason.clone())
     }
     fn transition(&self, next: u8) {
         // Serialize the state change with entering the wait. Stop is terminal.
@@ -192,7 +201,7 @@ impl Control {
     fn checkpoint(&self) -> io::Result<()> {
         match self.state.load(Acquire) {
             RUNNING => return Ok(()),
-            STOPPED => return Err(issue("Stopped")),
+            STOPPED => return Err(stopped()),
             _ => {}
         }
         let mut waiting = self.parked.lock().unwrap();
@@ -202,14 +211,14 @@ impl Control {
         }
         *waiting -= 1;
         if self.state.load(Relaxed) == STOPPED {
-            return Err(issue("Stopped"));
+            return Err(stopped());
         }
         Ok(())
     }
     /// Ends a stage. A reason for stopping comes first.
     fn checkpoint_final(&self) -> io::Result<()> {
         match self.safety_error.get() {
-            Some(reason) => Err(issue(reason.clone())),
+            Some(reason) => Err(told(reason.clone())),
             None => self.checkpoint(),
         }
     }
@@ -297,38 +306,38 @@ fn shown(p: &Path) -> String {
 }
 fn size_text(n: u64) -> String {
     match n {
-        0..1_000_000 => format!("{} KB", n.div_ceil(1000)),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
-        _ => format!("{:.1} GB", n as f64 / 1e9),
+        0..1_000_000 => fill("{n} KB", &[("n", &n.div_ceil(1000))]),
+        1_000_000..1_000_000_000 => fill("{n} MB", &[("n", &tenths(n as f64 / 1e6))]),
+        _ => fill("{n} GB", &[("n", &tenths(n as f64 / 1e9))]),
     }
 }
 /// Windows' errors in words that say what to do.
 fn explain(e: &io::Error) -> String {
     let text = match e.raw_os_error() {
-        Some(2 | 3) => "It isn't there any more",
-        Some(5) => "Windows doesn't allow access to it",
-        Some(19) => "The drive is write-protected",
+        Some(2 | 3) => key("It isn't there any more"),
+        Some(5) => key("Windows doesn't allow access to it"),
+        Some(19) => key("The drive is write-protected"),
         Some(23 | 483 | 1117) => {
-            "The drive couldn't read or write this part. It may be failing: back it up soon"
+            key("The drive couldn't read or write this part. It may be failing: back it up soon")
         }
-        Some(32 | 33) => "Another program is using it. Close that program and try again",
-        Some(39 | 112) => "The drive is full",
-        Some(123) => "The destination doesn't allow this name",
-        Some(206) => "The name is too long for the destination",
-        Some(223) => "The file is too large for the destination's format",
+        Some(32 | 33) => key("Another program is using it. Close that program and try again"),
+        Some(39 | 112) => key("The drive is full"),
+        Some(123) => key("The destination doesn't allow this name"),
+        Some(206) => key("The name is too long for the destination"),
+        Some(223) => key("The file is too large for the destination's format"),
         Some(21 | 55 | 59 | 64 | 121 | 433 | 1006 | 1167 | 1231 | 1392 | 1617) => {
-            "The drive isn't reachable any more"
+            key("The drive isn't reachable any more")
         }
         _ => return e.to_string(),
     };
-    text.into()
+    tr(text).into()
 }
 /// Errors that would hit every file after this one, too.
 fn hopeless(e: &io::Error) -> Option<&'static str> {
     match e.raw_os_error()? {
-        39 | 112 => Some("The drive is full. Make room and resume the transfer in Recovery"),
+        39 | 112 => Some(tr("The drive is full. Make room and resume the transfer in Recovery")),
         21 | 55 | 59 | 64 | 433 | 1167 | 1231 | 1617 => {
-            Some("The drive was disconnected. Connect it and resume the transfer in Recovery")
+            Some(tr("The drive was disconnected. Connect it and resume the transfer in Recovery"))
         }
         _ => None,
     }
@@ -410,8 +419,9 @@ fn numbered(p: &Path, n: usize) -> PathBuf {
 }
 fn compare(a: &str, b: &str) -> io::Result<()> {
     if !a.eq_ignore_ascii_case(b) {
-        return Err(issue(format!(
-            "The checksum doesn't match. Expected {a}, read {b}"
+        return Err(told(fill(
+            "The checksum doesn't match. Expected {a}, read {b}",
+            &[("a", &a), ("b", &b)],
         )));
     }
     Ok(())
@@ -537,7 +547,7 @@ impl<'a> Plan<'a> {
                             self.problem(
                                 src,
                                 &rel,
-                                "A file or a link with this folder's name is already there".into(),
+                                tr("A file or a link with this folder's name is already there").into(),
                             );
                             continue;
                         }
@@ -577,7 +587,7 @@ impl<'a> Plan<'a> {
                     self.problem(
                         path,
                         &to,
-                        "The name has characters that can't be read. Rename it first".into(),
+                        tr("The name has characters that can't be read. Rename it first").into(),
                     );
                 } else if let Err(e) = plain(&m) {
                     self.problem(path, &to, explain(&e));
@@ -585,7 +595,7 @@ impl<'a> Plan<'a> {
                     self.problem(
                         path,
                         &to,
-                        "Another one here has the same name apart from capital letters".into(),
+                        tr("Another one here has the same name apart from capital letters").into(),
                     );
                 } else if m.is_dir() {
                     pending.push((path, to, Basic::of(&m), !new));
@@ -692,10 +702,9 @@ fn prepare(
         resolve_existing(&job.destination).map_err(|e| {
             io::Error::new(
                 e.kind(),
-                format!(
-                    "The destination {} can't be opened. Nothing was copied. {}",
-                    job.destination.display(),
-                    explain(&e)
+                fill(
+                    "The destination {folder} can't be opened. Nothing was copied. {why}",
+                    &[("folder", &shown(&job.destination)), ("why", &explain(&e))],
                 ),
             )
         })?
@@ -749,9 +758,9 @@ fn prepare(
             }
             if !names.insert(fold(rel.as_os_str().encode_wide())) {
                 if job.conflict != Conflict::Both {
-                    return Err(issue(format!(
-                        "Two of the chosen items are called {}. Choose Keep both, or copy them one after the other",
-                        rel.display()
+                    return Err(told(fill(
+                        "Two of the chosen items are called {name}. Choose Keep both, or copy them one after the other",
+                        &[("name", &rel.display())],
                     )));
                 }
                 let mut n = 2;
@@ -777,7 +786,7 @@ fn prepare(
     // On one drive a whole folder moves by changing its name.
     let mut whole = vec![];
     for (src, rel) in &roots {
-        c.phase(src, "Looking through");
+        c.phase(src, tr("Looking through"));
         if moving
             && let Some(v) = &volume
             && src
@@ -827,13 +836,13 @@ fn prepare(
                 Conflict::Skip
             } else {
                 c.checkpoint()?;
-                c.phase(&root, "Waiting for your choice");
+                c.phase(&root, tr("Waiting for your choice"));
                 resolve.ok_or_else(|| issue("Files with these names are already there"))?(
                     &collisions,
                 )?
             };
             if resolved.conflict == Conflict::Ask {
-                return Err(issue("Stopped"));
+                return Err(stopped());
             }
         }
     }
@@ -859,10 +868,9 @@ fn prepare(
             }
         }
         if needed > free {
-            return Err(issue(format!(
-                "There isn't enough room: {} needed, {} free. Nothing was copied",
-                size_text(needed),
-                size_text(free)
+            return Err(told(fill(
+                "There isn't enough room: {needed} needed, {free} free. Nothing was copied",
+                &[("needed", &size_text(needed)), ("free", &size_text(free))],
             )));
         }
     }
@@ -944,12 +952,12 @@ fn move_whole(ctx: &Ctx, whole: &[(PathBuf, PathBuf)]) {
             Ok(m) => (
                 "Moved",
                 if m.is_file() { m.len() } else { 0 },
-                "Moved in one step, nothing had to be copied.".to_owned(),
+                tr("Moved in one step, nothing had to be copied.").to_owned(),
             ),
             Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => (
                 "Failed",
                 0,
-                "Something in it is open in another program. It was left where it is".into(),
+                tr("Something in it is open in another program. It was left where it is").into(),
             ),
             Err(e) => ("Failed", 0, explain(&e)),
         };
@@ -977,7 +985,7 @@ fn make_folders(ctx: &Ctx, folders: &[Folder]) {
                 size: 0,
                 status: "Failed".into(),
                 hash: String::new(),
-                detail: format!("The folder couldn't be made. {}", explain(&e)),
+                detail: sentences(&[tr("The folder couldn't be made."), &explain(&e)]),
             });
         }
     }

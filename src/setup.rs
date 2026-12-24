@@ -4,12 +4,15 @@
 //! it, unpacked or downloaded.
 //!
 //! `--silent` works without a window and says how it went with its exit code.
-use hikyaku::transfer::{history, pending};
+use hikyaku::{
+    transfer::{history, pending},
+    words::{self, key, sentences, tr},
+};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
-    os::windows::{ffi::OsStrExt, fs::MetadataExt, fs::OpenOptionsExt, process::CommandExt},
+    os::windows::{ffi::OsStrExt, fs::MetadataExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc,
@@ -167,15 +170,15 @@ impl Stop {
     }
     fn text(&self) -> String {
         match self {
-            Self::Open => "Hikyaku is still open. Let its transfer finish or stop it, close the window, then try again.".into(),
-            Self::Newer => "A newer Hikyaku is installed already. Remove it first if you really want this older one.".into(),
-            Self::Link => "Hikyaku’s folder or shortcut is a link to somewhere else, so nothing was changed.".into(),
+            Self::Open => tr("Hikyaku is still open. Let its transfer finish or stop it, close the window, then try again.").into(),
+            Self::Newer => tr("A newer Hikyaku is installed already. Remove it first if you really want this older one.").into(),
+            Self::Link => tr("Hikyaku’s folder or shortcut is a link to somewhere else, so nothing was changed.").into(),
             Self::Other(s) => s.clone(),
         }
     }
 }
-fn other(what: &str) -> impl Fn(io::Error) -> Stop + '_ {
-    move |e| Stop::Other(format!("{what} {e}"))
+fn other(what: &'static str) -> impl Fn(io::Error) -> Stop {
+    move |e| Stop::Other(sentences(&[tr(what), &e.to_string()]))
 }
 /// A scanner may hold a new file for a moment.
 fn patient<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -290,13 +293,13 @@ fn stage(place: &Place, me: &Path) -> Result<(), Stop> {
         out.sync_all()?;
         drop(out);
         if digest(&mut patient(|| File::open(&to))?)? != hash.finalize() {
-            return Err(io::Error::other("The copy doesn't match."));
+            return Err(io::Error::other(tr("The copy doesn't match.")));
         }
         Ok(())
     };
     gone(&to)
         .and_then(|()| write())
-        .map_err(other("Hikyaku couldn’t be written."))
+        .map_err(other(key("Hikyaku couldn’t be written.")))
 }
 
 struct Installed {
@@ -323,7 +326,7 @@ fn install(
     }
     let first = !place.program.exists();
     fs::create_dir_all(&place.program)
-        .map_err(other("The folder for Hikyaku couldn’t be made."))?;
+        .map_err(other(key("The folder for Hikyaku couldn’t be made.")))?;
     at(0.1);
     // Hikyaku may stay open until the new one lies ready and is proven.
     let result = stage(place, me).and_then(|()| {
@@ -334,7 +337,7 @@ fn install(
             if matches!(e.raw_os_error(), Some(5 | 32)) {
                 Stop::Open
             } else {
-                other("Hikyaku couldn’t be put in its place.")(e)
+                other(key("Hikyaku couldn’t be put in its place."))(e)
             }
         })?;
         Ok(was_open)
@@ -366,7 +369,7 @@ fn link(place: &Place, at: &Path) -> bool {
     if let Some(folder) = at.parent() {
         let _ = fs::create_dir_all(folder);
     }
-    let about = wide("Copies files and proves that every copy is right");
+    let about = wide(tr("Copies files and proves that every copy is right"));
     let (at, exe, folder) = (wide(at), wide(place.exe()), wide(&place.program));
     // COM wants a thread of its own.
     thread::spawn(move || unsafe {
@@ -424,7 +427,7 @@ fn remove(place: &Place, everything: bool, at: &dyn Fn(f64)) -> Result<Option<Pa
         unlink(place, desktop);
     }
     at(0.5);
-    step_aside(place).map_err(other("Hikyaku’s program couldn’t be removed."))?;
+    step_aside(place).map_err(other(key("Hikyaku’s program couldn’t be removed.")))?;
     let _ = gone(&place.fresh());
     let _ = fs::remove_dir(&place.program);
     at(0.7);
@@ -511,7 +514,9 @@ pub fn tell(text: &str) {
 pub fn can_draw() -> bool {
     wry::webview_version().is_ok_and(|v| !v.is_empty())
 }
-pub const CANT_DRAW: &str = "This PC is missing Microsoft Edge WebView2, which draws the window.\n\nIt is free. Search for “WebView2 Runtime” on microsoft.com, install it, then open Hikyaku again.";
+pub const CANT_DRAW: &str = key(
+    "This PC is missing Microsoft Edge WebView2, which draws the window.\n\nIt is free. Search for “WebView2 Runtime” on microsoft.com, install it, then open Hikyaku again.",
+);
 
 /// Runs the setup and returns its exit code.
 pub fn run(mode: Mode, silent: bool) -> i32 {
@@ -525,12 +530,12 @@ pub fn run(mode: Mode, silent: bool) -> i32 {
     };
     if raised() {
         return refuse(
-            "Hikyaku is only for your own Windows account and needs no administrator. Open this file with a double click.",
+            tr("Hikyaku is only for your own Windows account and needs no administrator. Open this file with a double click."),
             6,
         );
     }
     let (Some(place), Ok(me)) = (Place::get(), std::env::current_exe()) else {
-        return refuse("Windows didn’t say where your programs belong.", 1);
+        return refuse(tr("Windows didn’t say where your programs belong."), 1);
     };
     // Held until this program ends.
     let only = unsafe {
@@ -538,7 +543,7 @@ pub fn run(mode: Mode, silent: bool) -> i32 {
         GetLastError() != ERROR_ALREADY_EXISTS
     };
     if !only {
-        return refuse("Hikyaku’s setup is open already.", 7);
+        return refuse(tr("Hikyaku’s setup is open already."), 7);
     }
     if silent {
         let done = match mode {
@@ -552,7 +557,7 @@ pub fn run(mode: Mode, silent: bool) -> i32 {
         return done.map_or_else(|e| e.code(), |()| 0);
     }
     if !can_draw() {
-        tell(CANT_DRAW);
+        tell(tr(CANT_DRAW));
         return 8;
     }
     window(mode, place, me)
@@ -572,7 +577,14 @@ fn page() -> String {
                 include_str!("../setup/setup.css")
             ),
         )
-        .replace("@SCRIPT@", include_str!("../setup/setup.js"))
+        .replace(
+            "@SCRIPT@",
+            concat!(
+                include_str!("../ui/words.js"),
+                include_str!("../setup/setup.js")
+            ),
+        )
+        .replace("@WORDS@", &words::json())
 }
 fn about(place: &Place, mode: Mode) -> Value {
     let theme = RegKey::predef(HKEY_CURRENT_USER)
@@ -598,7 +610,7 @@ fn work(mode: Mode, place: &Place, me: &Path, choice: &Value, at: &dyn Fn(f64)) 
             {
                 let _ = key.set_value("Theme", &theme);
             }
-            let warn = (!done.whole).then_some("Hikyaku is installed, but Windows refused a shortcut or its entry in the list of apps.");
+            let warn = (!done.whole).then_some(tr("Hikyaku is installed, but Windows refused a shortcut or its entry in the list of apps."));
             json!({"done":true,"warn":warn})
         }),
         Mode::Remove => remove(place, choice["everything"] == true, at)
@@ -614,7 +626,7 @@ fn window(mode: Mode, place: Place, me: PathBuf) -> i32 {
     }
     let events = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("Hikyaku Setup")
+        .with_title(tr("Hikyaku Setup"))
         .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
         .with_inner_size(LogicalSize::new(820, 520))
         .with_resizable(false)
@@ -624,7 +636,7 @@ fn window(mode: Mode, place: Place, me: PathBuf) -> i32 {
         .with_visible(false)
         .build(&events);
     let Ok(window) = window else {
-        tell("Windows didn’t open the setup’s window.");
+        tell(tr("Windows didn’t open the setup’s window."));
         return 1;
     };
     crate::opens_no_menu(&window);
@@ -664,7 +676,7 @@ fn window(mode: Mode, place: Place, me: PathBuf) -> i32 {
         })
         .build(&window);
     let Ok(web) = web else {
-        tell(CANT_DRAW);
+        tell(tr(CANT_DRAW));
         return 8;
     };
     let mut web = Some(web);
@@ -704,7 +716,7 @@ fn window(mode: Mode, place: Place, me: PathBuf) -> i32 {
                             work(mode, &place, &me, &v, &at)
                         }));
                         let result = result.unwrap_or_else(|_| {
-                            json!({"done":true,"error":"Something unexpected stopped the setup. Try again."})
+                            json!({"done":true,"error":tr("Something unexpected stopped the setup. Try again.")})
                         });
                         let _ = proxy.send_event(Msg::Show(result));
                     });
@@ -741,6 +753,7 @@ fn window(mode: Mode, place: Place, me: PathBuf) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::process::CommandExt;
 
     fn made_up(name: &str) -> (PathBuf, Place) {
         let base = std::env::current_dir()

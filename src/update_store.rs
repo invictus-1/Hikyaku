@@ -1,6 +1,7 @@
 //! Serialize the short settings transactions shared by windows in a Windows session.
 //! Never hold this guard while fetching metadata or opening the browser.
-use super::{PREF, Preferences, RegKey};
+use super::{Preferences, RegKey, PREF};
+use hikyaku::words;
 use std::io;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
@@ -19,7 +20,7 @@ pub(super) struct Settings<'a> {
 
 impl<'a> Settings<'a> {
     pub fn acquire(key: Option<&'a RegKey>) -> Result<Self, &'static str> {
-        let key = key.ok_or("Hikyaku update preferences are unavailable.")?;
+        let key = key.ok_or(words::key("Hikyaku update preferences are unavailable."))?;
         // Keep the test mutex separate from any running copy of the app.
         let name = if cfg!(test) {
             windows_sys::w!("Local\\Hikyaku.Test.UpdatePreferences")
@@ -38,7 +39,9 @@ impl<'a> Settings<'a> {
                 CloseHandle(lock);
             }
         }
-        Err("Update settings are busy. Reopen this panel to retry.")
+        Err(words::key(
+            "Update settings are busy. Reopen this panel to retry.",
+        ))
     }
 }
 impl Drop for Settings<'_> {
@@ -63,14 +66,16 @@ impl Preferences {
         let text = match store.read() {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(_) => return Err("Could not read Hikyaku update settings."),
+            Err(_) => return Err(words::key("Could not read Hikyaku update settings.")),
         };
         // Only a genuinely absent value gets the first-run defaults. Preserve
         // unreadable records, including ones from an incompatible newer build.
         serde_json::from_str::<Self>(&text)
             .ok()
             .filter(|p| p.latest.is_empty() || super::version(&p.latest).is_some())
-            .ok_or("Unrecognized update settings. The saved record was left intact.")
+            .ok_or(words::key(
+                "Unrecognized update settings. The saved record was left intact.",
+            ))
     }
 }
 

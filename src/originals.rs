@@ -21,7 +21,8 @@ pub(super) fn recheck_moves(ctx: &Ctx, again: Vec<(usize, Item, Done, PathBuf)>)
     let check = Ctx::new(&job, &quiet, None, PathBuf::new(), String::new())?;
     for part in again.chunks(256) {
         ctx.c.checkpoint()?;
-        ctx.c.phase(&part[0].3, "Reading finished copies again");
+        ctx.c
+            .phase(&part[0].3, tr("Reading finished copies again"));
         let items = part
             .iter()
             .enumerate()
@@ -74,9 +75,9 @@ pub(super) fn recheck_moves(ctx: &Ctx, again: Vec<(usize, Item, Done, PathBuf)>)
                 status: status.into(),
                 hash: done.proof.hash.clone(),
                 detail: if status == "Failed" {
-                    "The copy no longer matches its checksum. The original was kept".into()
+                    tr("The copy no longer matches its checksum. The original was kept").into()
                 } else {
-                    "Finished before the interruption and checked again".into()
+                    tr("Finished before the interruption and checked again").into()
                 },
             });
         }
@@ -170,16 +171,16 @@ fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()
     }
     if ctx.job.originals == Originals::Keep {
         result.kept = done.len();
-        result.why = "The originals were kept, as chosen.".into();
+        result.why = tr("The originals were kept, as chosen.").into();
         *c.farewell.lock().unwrap() = Some(result);
         return Ok(());
     }
     c.phase(
         &done[0].path,
         if ctx.job.originals == Originals::Bin {
-            "Putting the originals in the Recycle Bin"
+            tr("Putting the originals in the Recycle Bin")
         } else {
-            "Removing the originals"
+            tr("Removing the originals")
         },
     );
     let all = done.len();
@@ -221,7 +222,7 @@ fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()
             // Looked at and removed through one handle, so that it is the same file.
             let _ = open(&o.path, true).and_then(|f| {
                 if Version::of(&f)? != o.version {
-                    return Err(issue("Changed"));
+                    return Err(told("Changed"));
                 }
                 remove(&f)
             });
@@ -239,18 +240,18 @@ fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()
     let mut why = vec![];
     if !left.is_empty() {
         why.push(if ctx.job.originals == Originals::Bin {
-            "Their drive has no Recycle Bin, or they don't fit in it. They were kept."
+            tr("Their drive has no Recycle Bin, or they don't fit in it. They were kept.")
         } else {
-            "Windows didn't let some of them go. They were kept."
+            tr("Windows didn't let some of them go. They were kept.")
         });
     }
     if changed > 0 {
-        why.push("Some changed after they were copied. They were kept.");
+        why.push(tr("Some changed after they were copied. They were kept."));
     }
     if lossy > 0 {
-        why.push("Some hold extra data the new drive can't hold. They were kept.");
+        why.push(tr("Some hold extra data the new drive can't hold. They were kept."));
     }
-    result.why = why.join(" ");
+    result.why = sentences(&why);
     // The report calls moved what is really gone.
     let gone = done
         .iter()
@@ -262,9 +263,7 @@ fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()
             if gone.contains(e.source.as_path()) {
                 e.status = "Moved".into();
             } else {
-                e.detail = format!("{} The original was kept.", e.detail)
-                    .trim()
-                    .to_owned();
+                also(&mut e.detail, tr("The original was kept."));
             }
         }
     }

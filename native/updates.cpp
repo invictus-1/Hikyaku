@@ -50,6 +50,16 @@ extern "C" bool release_page() {
 // format check requires no clipboard opening, text, names or paths.
 static HWND listener = nullptr;
 static HWND notice = nullptr;
+// What the notice says, in the chosen language. Set right before it's shown.
+static std::wstring notice_title = L"Hikyaku update preview";
+static std::wstring notice_line = L"Sample only   \xb7   Click to dismiss";
+static std::wstring notice_font = L"Segoe UI";
+extern "C" void notice_words(const wchar_t* title, const wchar_t* line, const wchar_t* font) {
+  if (notice) return;
+  notice_title = title;
+  notice_line = line;
+  notice_font = font;
+}
 static bool preview = false;
 static void (*signal_update)() = nullptr;
 static bool armed = false;
@@ -132,7 +142,7 @@ static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       GetWindowTextW(w, title, 96);
       auto line = [&](int x, int y, int fontSize, int weight, COLORREF color, const wchar_t* text) {
         HFONT f = CreateFontW(-scale(w,fontSize), 0,0,0,weight,0,0,0,DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, notice_font.c_str());
         HGDIOBJ prev = SelectObject(dc, f);
         SetTextColor(dc, color);
         RECT row{scale(w,x),scale(w,y),r.right-scale(w,x>300?4:36),r.bottom};
@@ -141,7 +151,7 @@ static LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         DeleteObject(f);
       };
       line(60,15,15,600,RGB(236,243,249),title);
-      line(60,40,13,400,RGB(117,224,194),preview ? L"Sample only   \xb7   Click to dismiss" : L"View release notes on GitHub  \x2197");
+      line(60,40,13,400,RGB(117,224,194),notice_line.c_str());
       line(326,12,19,400,RGB(167,181,196),L"\xd7");
       EndPaint(w,&ps);
       return 0;
@@ -162,10 +172,8 @@ extern "C" HWND prepare_update(HMONITOR monitor, const wchar_t* version) {
   MONITORINFO m{sizeof(m)};
   if (!GetMonitorInfoW(monitor,&m)) return nullptr;
   preview = version == nullptr;
-  auto title = preview ? std::wstring(L"Hikyaku update preview")
-                       : std::wstring(L"Hikyaku ") + version + L" is available";
   notice = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-      cls.lpszClassName, title.c_str(), WS_POPUP, m.rcWork.left, m.rcWork.top,
+      cls.lpszClassName, notice_title.c_str(), WS_POPUP, m.rcWork.left, m.rcWork.top,
       1,1,nullptr,nullptr,cls.hInstance,nullptr);
   if (!notice) return nullptr;
   const int width = scale(notice,356), height = scale(notice,76), pad = scale(notice,16);

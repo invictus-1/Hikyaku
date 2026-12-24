@@ -12,7 +12,7 @@ body {
   color: var(--ink);
   font:
     14px "Segoe UI Variable Text",
-    "Segoe UI",
+    var(--letters),
     sans-serif;
   user-select: none;
 }
@@ -138,7 +138,7 @@ h1 {
   margin: 6px 0 8px;
   font:
     600 33px "Segoe UI Variable Display",
-    "Segoe UI",
+    var(--letters),
     sans-serif;
   letter-spacing: -0.6px;
   color: var(--title);

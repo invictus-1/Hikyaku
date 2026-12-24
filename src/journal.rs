@@ -503,9 +503,9 @@ fn locate(head: &Head) -> io::Result<PathBuf> {
             }
         }
     }
-    Err(issue(format!(
-        "The folder {} isn't there, or it is on another drive than before. Connect the drive this transfer was going to",
-        shown(&head.root)
+    Err(told(fill(
+        "The folder {path} isn't there, or it is on another drive than before. Connect the drive this transfer was going to",
+        &[("path", &shown(&head.root))],
     )))
 }
 
@@ -542,7 +542,7 @@ fn resume_record(
     let moving = matches!(job.mode, Mode::Move);
     let mut remaining = vec![];
     let mut again = vec![];
-    c.phase(&ctx.root, "Looking at what is already there");
+    c.phase(&ctx.root, tr("Looking at what is already there"));
     for (i, item) in saved.items.into_iter().enumerate() {
         c.checkpoint()?;
         c.count.fetch_add(1, Relaxed);
@@ -578,9 +578,9 @@ fn resume_record(
                 done.proof.hash.clone()
             },
             detail: if changed {
-                "Copied before the interruption and changed since. It was left as it is"
+                tr("Copied before the interruption and changed since. It was left as it is")
             } else {
-                "Finished before the interruption"
+                tr("Finished before the interruption")
             }
             .into(),
         });

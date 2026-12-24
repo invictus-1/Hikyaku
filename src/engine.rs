@@ -225,7 +225,7 @@ impl InOrder {
         let mut s = self.state.lock().unwrap();
         while s.0 != k {
             if stop.load(Relaxed) {
-                return Err(issue("Stopped"));
+                return Err(stopped());
             }
             s = self
                 .wake
@@ -448,11 +448,13 @@ fn repair(
         ctx.give(pair);
         bad = still;
         if bad.is_empty() {
-            note.push_str(&format!(
-                " {first} {} came back wrong from the drive and {} written again. Consider checking that drive.",
-                if first == 1 { "part" } else { "parts" },
-                if first == 1 { "was" } else { "were" }
-            ));
+            also(
+                note,
+                &count(
+                    "{n} parts came back wrong from the drive and were written again. Consider checking that drive.",
+                    first,
+                ),
+            );
             return Ok(());
         }
     }
@@ -544,9 +546,9 @@ impl Ctx<'_> {
                 return Ok(Start::Ready(found));
             }
             let skip = match self.job.conflict {
-                Conflict::Skip | Conflict::Ask => Some("A file with this name is already there"),
+                Conflict::Skip | Conflict::Ask => Some(tr("A file with this name is already there")),
                 Conflict::Newer if !self.newer(&opened.basic, m.last_write_time() as i64) => {
-                    Some("The file that is there is as new or newer")
+                    Some(tr("The file that is there is as new or newer"))
                 }
                 _ => None,
             };
@@ -572,7 +574,10 @@ impl Ctx<'_> {
                     return Ok(Start::Ready(Outcome {
                         status: "Moved",
                         target,
-                        detail: format!("Moved in place, nothing had to be copied.{detail}"),
+                        detail: sentences(&[
+                            tr("Moved in place, nothing had to be copied."),
+                            &detail,
+                        ]),
                         size,
                         ..Default::default()
                     }));
@@ -600,7 +605,8 @@ impl Ctx<'_> {
                 return Ok(None);
             };
             if file.0.metadata()?.len() == opened.version.size {
-                self.c.phase(&candidate, "Checking what is already there");
+                self.c
+                    .phase(&candidate, tr("Checking what is already there"));
                 let size = opened.version.size;
                 let source = stream_file(self, 2, &opened.src, size, None, false)?;
                 let there = stream_file(self, 2, &file, size, None, false)?;
@@ -617,7 +623,7 @@ impl Ctx<'_> {
                         status: "Verified",
                         target: candidate,
                         hash: source.hash,
-                        detail: "Was already copied before the interruption.".into(),
+                        detail: tr("Was already copied before the interruption.").into(),
                         size,
                         original: self.moving().then(|| Original {
                             index,
@@ -671,15 +677,17 @@ impl Ctx<'_> {
                         // Put the old one back where it was.
                         let undone = open(&kept, true).and_then(|old| rename(&old, &target));
                         if undone.is_err() {
-                            return Err(issue(format!(
-                                "{}. The file that was there is now at {}",
-                                explain(&e),
-                                shown(&kept)
+                            return Err(told(fill(
+                                "{why}. The file that was there is now at {path}",
+                                &[("why", &explain(&e)), ("path", &shown(&kept))],
                             )));
                         }
                         return Err(e);
                     }
-                    detail.push_str(&format!(" The earlier file is at {}", shown(&kept)));
+                    also(
+                        detail,
+                        &fill("The earlier file is at {path}", &[("path", &shown(&kept))]),
+                    );
                     return Ok(target);
                 }
                 _ => {
@@ -758,10 +766,13 @@ impl Ctx<'_> {
             .collect::<Vec<_>>();
         if !names.is_empty() {
             *lost = true;
-            detail.push_str(&format!(
-                " This drive can't hold extra data that belonged to the file: {}.",
-                names.join(", ")
-            ));
+            also(
+                detail,
+                &fill(
+                    "This drive can't hold extra data that belonged to the file: {names}.",
+                    &[("names", &names.join(", "))],
+                ),
+            );
         }
         &[]
     }
@@ -782,7 +793,7 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
     };
     let size = opened.version.size;
     let target = ctx.target(item);
-    c.phase(&item.src, "Copying");
+    c.phase(&item.src, tr("Copying"));
     // Continue an unfinished copy if it is still the same file.
     let earlier = ctx
         .journal
@@ -870,7 +881,7 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
         #[cfg(test)]
         c.tamper(&out, true)?;
         if ctx.verify() {
-            c.phase(&item.src, "Checking the copy");
+            c.phase(&item.src, tr("Checking the copy"));
             c.measure(
                 |t| &t.verify_ns,
                 || {
@@ -1098,8 +1109,10 @@ fn check_small(ctx: &Ctx, desk: &mut Desk, s: &mut Staged) -> io::Result<()> {
         ctx.c.tamper(&s.out, false)?;
     }
     if tries > 0 {
-        s.detail
-            .push_str(" It came back wrong from the drive and was written again. Consider checking that drive.");
+        also(
+            &mut s.detail,
+            tr("It came back wrong from the drive and was written again. Consider checking that drive."),
+        );
     }
     ctx.c.checked.fetch_add(len as u64, Relaxed);
     Ok(())
@@ -1115,7 +1128,7 @@ fn copy_batch(
     let mut staged: Vec<Staged> = vec![];
     let mut at = 0;
     if let Some((_, item)) = batch.first() {
-        c.phase(&item.src, "Copying");
+        c.phase(&item.src, tr("Copying"));
     }
     c.measure(
         |t| &t.copy_ns,
@@ -1214,20 +1227,20 @@ fn copy_batch(
 fn again(e: &io::Error) -> io::Error {
     match e.raw_os_error() {
         Some(code) => io::Error::from_raw_os_error(code),
-        None => issue(e.to_string()),
+        None => told(e.to_string()),
     }
 }
 
 /// Reads one file and gives its checksum.
 fn test_file(ctx: &Ctx, lanes: usize, item: &Item) -> io::Result<Outcome> {
-    ctx.c.phase(&item.src, "Reading");
+    ctx.c.phase(&item.src, tr("Reading"));
     let src = Direct::source(&item.src, false)?;
     let size = src.0.metadata()?.len();
     if let Some(proof) = &item.proof {
         if size != item.len {
-            return Err(issue(format!(
-                "The size changed since the transfer, from {} to {size} bytes",
-                item.len
+            return Err(told(fill(
+                "The size changed since the transfer, from {before} to {now} bytes",
+                &[("before", &item.len), ("now", &size)],
             )));
         }
         let now = streams_of(&src.0)?;
@@ -1421,9 +1434,9 @@ impl Ctx<'_> {
                         },
                     );
                     if let Err(e) = j.record(&line, false) {
-                        c.stop_for_safety(format!(
-                            "The transfer's own record can't be written: {}. The files copied so far are fine",
-                            explain(&e)
+                        c.stop_for_safety(fill(
+                            "The transfer's own record can't be written: {why}. The files copied so far are fine",
+                            &[("why", &explain(&e))],
                         ));
                     }
                 }
@@ -1438,7 +1451,7 @@ impl Ctx<'_> {
             }
             Err(e) => {
                 // Files that were only waiting aren't failures.
-                if c.is_stopped() && e.raw_os_error().is_none() && e.to_string() == "Stopped" {
+                if c.is_stopped() && e.raw_os_error().is_none() && e.to_string() == STOPPED_BY_HAND {
                     return;
                 }
                 entry.detail = explain(&e);

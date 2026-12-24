@@ -1,5 +1,6 @@
 //! Update metadata only. No downloads or automatic installation.
 use super::Msg;
+use hikyaku::words::{self, fill, key, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -18,11 +19,23 @@ unsafe extern "C" {
     fn release_page() -> bool;
     fn listen_updates(enabled: bool, signal: extern "C" fn()) -> bool;
     fn show_update(version: *const u16) -> bool;
+    /// Copied at once.
+    fn notice_words(title: *const u16, line: *const u16, font: *const u16);
     fn dismiss_reminder();
 }
 // A null version is a labelled sample. It never consumes a real reminder.
 pub fn preview() -> bool {
+    say(
+        tr("Hikyaku update preview"),
+        tr("Sample only   ·   Click to dismiss"),
+    );
     unsafe { show_update(std::ptr::null()) }
+}
+/// What the next reminder says, in its two lines.
+fn say(title: &str, line: &str) {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (title, line, font) = (wide(title), wide(line), wide(words::lang().font()));
+    unsafe { notice_words(title.as_ptr(), line.as_ptr(), font.as_ptr()) };
 }
 extern "C" fn file_selection() {
     if let Some(proxy) = PROXY.get()
@@ -54,11 +67,11 @@ type Response = Result<String, &'static str>;
 fn parse(status: u32, data: &[u8]) -> Response {
     match status {
         404 => return Ok(String::new()),
-        403 | 429 => return Err("GitHub limited the request. Try again later."),
+        403 | 429 => return Err(key("GitHub limited the request. Try again later.")),
         200 => (),
-        _ => return Err("Could not reach GitHub. Try again later."),
+        _ => return Err(key("Could not reach GitHub. Try again later.")),
     }
-    let invalid = "Unable to verify the release version.";
+    let invalid = key("Unable to verify the release version.");
     let value: Value = serde_json::from_slice(data).map_err(|_| invalid)?;
     if value["draft"] != false || value["prerelease"] != false {
         return Err(invalid);
@@ -157,8 +170,12 @@ impl Updates {
         let p = &self.prefs;
         json!({"updates":{"version":VERSION,"automatic":p.automatic,"reminders":p.reminders,
             "latest":p.latest,"newer":p.current(t) && p.newer(),"stale":p.checked!=0 && !p.current(t),
-            "checked":p.checked,"busy":self.pending.is_some(),"error":self.error,
-            "storageError":self.storage_error}})
+            "checked":p.checked,"busy":self.pending.is_some(),"error":self.error.map(tr),
+            "storageError":self.storage_error.map(tr)}})
+    }
+    /// As it is, without asking anybody.
+    pub fn shown(&self) -> Value {
+        self.state(now())
     }
     fn pause_automatic(&mut self, message: &'static str) {
         self.storage_error = Some(message);
@@ -251,7 +268,7 @@ impl Updates {
             && s.write(&json!(self.prefs).to_string()).is_err()
         {
             self.pause_automatic(
-                "Could not save your change. Reopen this panel to check saved settings.",
+                key("Could not save your change. Reopen this panel to check saved settings."),
             );
             if start && !manual {
                 self.pending = None;
@@ -273,7 +290,7 @@ impl Updates {
         let t = now();
         if cmd == "releases" {
             if !unsafe { release_page() } {
-                self.error = Some("Could not open your browser.");
+                self.error = Some(words::key("Could not open your browser."));
             }
             return self.state(t);
         }
@@ -282,8 +299,12 @@ impl Updates {
             Action::Command(cmd, v),
             t,
             |number| {
-                let title: Vec<u16> = number.encode_utf16().chain([0]).collect();
-                unsafe { show_update(title.as_ptr()) }
+                say(
+                    &fill("Hikyaku {version} is available", &[("version", &number)]),
+                    tr("View release notes on GitHub  ↗"),
+                );
+                let version: Vec<u16> = number.encode_utf16().chain([0]).collect();
+                unsafe { show_update(version.as_ptr()) }
             },
         );
         if start
@@ -294,7 +315,7 @@ impl Updates {
                 .is_err()
         {
             self.pending = None;
-            self.error = Some("Could not start update check.");
+            self.error = Some(words::key("Could not start update check."));
         }
         self.arm();
         self.state(t)
@@ -306,7 +327,7 @@ impl Updates {
         }
         let due = self.pending.is_none() && self.prefs.should_remind(t);
         if !unsafe { listen_updates(due, file_selection) } {
-            self.error = Some("File reminders are unavailable. Check manually in Settings.");
+            self.error = Some(key("File reminders are unavailable. Check manually in Settings."));
         }
     }
     pub fn finish(&mut self, result: Response, key: Option<&RegKey>) -> Value {

@@ -26,9 +26,9 @@ fn parse(text: &str, width: usize) -> io::Result<BTreeMap<String, String>> {
             continue;
         }
         let invalid = || {
-            issue(format!(
-                "Invalid checksum or relative filename on line {}",
-                i + 1
+            told(fill(
+                "Invalid checksum or relative filename on line {n}",
+                &[("n", &(i + 1))],
             ))
         };
         let hash = line.get(..width).ok_or_else(invalid)?;
@@ -42,7 +42,10 @@ fn parse(text: &str, width: usize) -> io::Result<BTreeMap<String, String>> {
             .ok_or_else(invalid)?;
         let name = key(name).map_err(|_| invalid())?;
         if !seen.insert(name.to_uppercase()) {
-            return Err(issue(format!("Duplicate filename on line {}", i + 1)));
+            return Err(told(fill(
+                "Duplicate filename on line {n}",
+                &[("n", &(i + 1))],
+            )));
         }
         entries.insert(name, hash.to_owned());
     }
@@ -83,7 +86,7 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
     let _root = guard_dir(root)?;
     let base = resolve_existing(root)?;
     let mut plan = Plan::new(c, PathBuf::new());
-    c.phase(&base, "Looking for listed files");
+    c.phase(&base, tr("Looking for listed files"));
     // Do not open paths supplied by a manifest, including device names, shares,
     // alternate streams and parent components. Only hash enumerated regular files.
     plan.walk(base.clone(), PathBuf::new())?;
@@ -121,7 +124,7 @@ pub fn verify_manifest(job: &Job, c: &Control, list: &Path) -> io::Result<Durati
             size: 0,
             status: "Failed".into(),
             detail: why.map_or_else(
-                || "Listed file missing. Check the selected folder and filename case.".into(),
+                || tr("Listed file missing. Check the selected folder and filename case.").into(),
                 |(_, why)| why.clone(),
             ),
             hash: String::new(),
@@ -195,6 +198,6 @@ pub fn export_manifest(c: &Control, destination: &Path) -> io::Result<()> {
         .and_then(|_| rename(&out, destination))
         .map_err(|e| {
             let _ = remove(&out);
-            issue(explain(&e))
+            told(explain(&e))
         })
 }

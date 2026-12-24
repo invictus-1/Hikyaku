@@ -1,4 +1,3 @@
-"use strict";
 const by = (id) => document.getElementById(id);
 const send = (cmd, data = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...data }));
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -19,7 +18,7 @@ const random = (a = 0, b = 1) => ((seed = (seed * 16807) % 2147483647), a + ((b 
 
 // ---- What the page shows ----
 let look = "pine", removing = false, stage = "ask", shown = 0, wanted = 0;
-const LOOKS = [["pine", "Pine"], ["dusk", "Dusk"], ["snow", "Snow"], ["sakura", "Sakura"], ["umi", "Umi"], ["momiji", "Momiji"], ["sumi", "Sumi"]];
+const LOOKS = [["pine", t("Pine")], ["dusk", t("Dusk")], ["snow", t("Snow")], ["sakura", t("Sakura")], ["umi", t("Umi")], ["momiji", t("Momiji")], ["sumi", t("Sumi")]];
 for (const [id, name] of LOOKS) {
   const b = document.createElement("button");
   b.dataset.theme = id;
@@ -55,17 +54,16 @@ window.receive = (v) => {
     by("deskRow").hidden = by("looks").hidden = removing;
     by("allRow").hidden = !removing || !(i.used || i.theme);
     if (removing) {
-      document.title = "Remove Hikyaku";
-      by("unfinished").textContent = !i.unfinished ? "" : i.unfinished === 1
-        ? "One interrupted transfer can’t be resumed then." : i.unfinished + " interrupted transfers can’t be resumed then.";
-      say("Remove Hikyaku?", "The program goes. Your files stay as they are, copies and originals.");
-      buttons("Remove", "Cancel");
+      document.title = t("Remove Hikyaku");
+      by("unfinished").textContent = !i.unfinished ? "" : tn("{n} interrupted transfers can’t be resumed then.", i.unfinished);
+      say(t("Remove Hikyaku?"), t("The program goes. Your files stay as they are, copies and originals."));
+      buttons(t("Remove||button: uninstall the program"), t("Cancel"));
       by("note").textContent = "";
     } else {
-      say("Hikyaku", "Copies and moves files in parallel, and reads every copy back to prove that it is right.");
-      buttons(i.installed ? "Update to " + i.version : "Install", "");
-      by("note").textContent = i.installed ? "Version " + i.installed + " is installed. Your settings and history stay."
-        : "Version " + i.version + " · Only for your Windows account, no administrator needed.";
+      say("Hikyaku", t("Copies and moves files in parallel, and reads every copy back to prove that it is right."));
+      buttons(i.installed ? t("Update to {version}", { version: i.version }) : t("Install"), "");
+      by("note").textContent = i.installed ? t("Version {version} is installed. Your settings and history stay.", { version: i.installed })
+        : t("Version {version} · Only for your Windows account, no administrator needed.", { version: i.version });
     }
   } else if ("progress" in v) wanted = v.progress;
   else if (v.done) end(v);
@@ -78,7 +76,7 @@ function begin() {
   by("options").hidden = true;
   by("track").hidden = false;
   by("note").textContent = "";
-  say(removing ? "Removing Hikyaku" : "Installing Hikyaku", removing ? "Taking the program off this PC." : "Writing the program and reading it back.");
+  say(removing ? t("Removing Hikyaku") : t("Installing Hikyaku"), removing ? t("Taking the program off this PC.") : t("Writing the program and reading it back."));
   buttons("", "");
   send("work", { desktop: by("desktop").checked, everything: by("everything").checked, theme: look });
 }
@@ -95,18 +93,18 @@ function finish(v) {
   if (v.error) {
     stage = "ask";
     shown = wanted = 0;
-    say(removing ? "Not removed" : "Not installed", v.error, true);
-    buttons("Try again", "Close");
+    say(removing ? t("Not removed") : t("Not installed"), v.error, true);
+    buttons(t("Try again"), t("Close"));
     return;
   }
   stage = "done";
   delivered = now;
   if (removing) {
-    say("Hikyaku is gone", v.left ? "Some of its history couldn’t be removed. It is in " + v.left : "Thank you for trying it. Take care of your files.");
-    buttons("Close", "");
+    say(t("Hikyaku is gone"), v.left ? t("Some of its history couldn’t be removed. It is in {folder}", { folder: v.left }) : t("Thank you for trying it. Take care of your files."));
+    buttons(t("Close"), "");
   } else {
-    say("Delivered", v.warn || "Hikyaku is ready. You find it in the Start menu.");
-    buttons("Open Hikyaku", "Close");
+    say(t("Delivered"), v.warn || t("Hikyaku is ready. You find it in the Start menu."));
+    buttons(t("Open Hikyaku"), t("Close"));
   }
 }
 by("go").onclick = () => {

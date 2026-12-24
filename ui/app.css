@@ -26,7 +26,7 @@ body {
   color: var(--ink);
   font:
     14px "Segoe UI Variable Text",
-    "Segoe UI",
+    var(--letters),
     sans-serif;
   margin: 0;
   height: 100vh;
@@ -152,7 +152,7 @@ h1 {
   margin: 0;
   font:
     600 31px "Segoe UI Variable Display",
-    "Segoe UI";
+    var(--letters);
   letter-spacing: -0.7px;
 }
 main {
@@ -241,6 +241,11 @@ p {
 .row .sub {
   margin-top: 4px;
 }
+/* What became of the files is never cut off. */
+.row .sub.words {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .fields {
   gap: 18px;
 }
@@ -253,6 +258,7 @@ p {
   width: 100%;
   display: block;
   margin-top: 7px;
+  padding: 0 9px;
   font-size: 14px;
   height: 40px;
   font-weight: 400;
@@ -302,6 +308,23 @@ h2 {
   margin: 0 0 18px;
   font-size: 21px;
   font-weight: 600;
+}
+.head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+.head h2 {
+  margin: 0;
+}
+.head label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
 }
 h3 {
   font-size: 14px;
@@ -416,17 +439,33 @@ h3 {
   .tabs {gap: 10px}
   .tabs button {padding: 0 3px}
   #queueOpen .icon, #recovery .icon, #enqueue .icon {display: none}
-  #progress footer #summary {max-width: 175px}
+  #progress footer #summary {max-width: 175px; min-width: 80px; overflow-wrap: anywhere}
+  #progress footer button {padding-inline: 11px}
+  #progress footer #report .icon {display: none}
+  #progress {gap: 9px}
+  #progress .row {min-height: 56px}
+  #progress footer {flex-wrap: wrap; row-gap: 7px}
+  #progress .chart {min-height: 30px}
+  .paths .row button {padding: 0 11px}
+  .paths .row button .icon {display: none}
+  /* The third choice, for a move, goes below the other two. */
+  .fields {flex-wrap: wrap; gap: 9px 16px}
+  .fields label {flex: 1 1 40%}
+  .fields select {margin-top: 5px; height: 36px; font-size: 13px}
 }
 #details {
   width: min(690px, 94vw);
 }
 #shell { width:100% }
 #settings {padding: 20px 24px}
-#settings h2 {margin-bottom: 12px}
 #settings h3 {margin-top: 14px}
 #settings p {margin: 8px 0 0}
-#conflicts {width:min(680px,96vw)}
+#conflicts {width:min(720px,96vw)}
+#conflicts .end button {padding-inline: 12px}
+#updates {width: min(560px, 94vw)}
+/* Three choices side by side, for a move. */
+.fields:has(#after:not([hidden])) {gap: 13px}
+.fields:has(#after:not([hidden])) select {padding-left: 8px; font-size: 13px}
 #conflicts .end {flex-wrap:wrap}
 #duplicatesList {max-height:41vh;overflow:auto;user-select:text}
 #duplicatesList .item b {white-space:normal}

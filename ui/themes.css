@@ -1,3 +1,25 @@
+/* The letters of each language. The same character is drawn differently in Chinese, Japanese and Korean. */
+:root {
+  --letters: "Segoe UI";
+}
+:root:lang(zh) {
+  --letters: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei";
+}
+:root:lang(ja) {
+  --letters: "Segoe UI", "Yu Gothic UI", "Meiryo UI";
+}
+:root:lang(ko) {
+  --letters: "Segoe UI", "Malgun Gothic";
+}
+/* A new line begins between words, also where no spaces stand. */
+:root:lang(ja) body {
+  word-break: auto-phrase;
+  overflow-wrap: break-word;
+}
+:root:lang(ko) body {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
 /* Every theme colours the window, the scene and its own button in Settings. */
 .pine,
 [data-theme="pine"] {
