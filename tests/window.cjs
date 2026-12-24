@@ -3,7 +3,8 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const { JSDOM } = require("jsdom");
 const read = p => fs.readFileSync(p, "utf8");
-const page = read("ui/index.html").replace("@SCRIPT@",()=>read("ui/app.js")).replace("@CSS@",()=>read("ui/themes.css")+read("ui/app.css")).replace("@SCENE@",()=>read("assets/scene.svg"));
+const words = l => JSON.stringify({lang:l,table:l==="en"?{}:JSON.parse(read("lang/"+l+".json")),en:JSON.parse(read("lang/en.json"))}).replaceAll("<","\\u003c");
+const page = read("ui/index.html").replace("@SCRIPT@",()=>read("ui/words.js")+read("ui/app.js")).replace("@WORDS@",()=>words("en")).replace("@CSS@",()=>read("ui/themes.css")+read("ui/app.css")).replace("@SCENE@",()=>read("assets/scene.svg"));
 let through=0;
 function launch() {
   const messages=[];
@@ -417,3 +418,4 @@ for(const result of ["pass","stop","hold","skipped","error"]) {
   w.close();
 }
 console.log("Window tests passed: manifests, copy queue, pause and stop, updates and reminders, read-only recheck, automatic copy and cut, all conflict actions, stale clipboard, manual confirmation, recovery.");
+require("./languages.cjs").run().catch(e => { console.error(e); process.exitCode = 1; });

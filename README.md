@@ -34,6 +34,7 @@ Every kind of drive gets its own way of working: many files at once on an SSD, o
 - **A queue** for verified copies, one after the other. Start Hikyaku a second time for two transfers at once.
 - **Explorer's Ctrl + V**, if you switch it on in the settings: Hikyaku takes over pasting while it is open. It is off by default and adds nothing to Windows.
 - **Seven themes**, from Pine to Sumi.
+- **Seven languages**: English, German, Spanish, Russian, Chinese, Japanese and Korean. It starts in the language of Windows, and Settings has the choice.
 - **Updates**: once a day Hikyaku asks GitHub for the newest version number, unless you switch that off. It downloads nothing by itself. Nothing else ever leaves your PC.
 
 ![The setup folding its crane](docs/setup.png)

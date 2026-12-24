@@ -5,9 +5,12 @@ from playwright.sync_api import sync_playwright
 
 def page_source():
     html = Path("ui/index.html").read_text(encoding="utf8")
+    words = '{"lang":"en","table":{},"en":' + Path("lang/en.json").read_text(encoding="utf8") + "}"
+    html = html.replace("@WORDS@", words)
     for key, file in [("CSS", "ui/app.css"), ("SCENE", "assets/scene.svg"), ("SCRIPT", "ui/app.js")]:
         data = Path(file).read_text(encoding="utf8")
         if key == "SCRIPT":
+            data = Path("ui/words.js").read_text(encoding="utf8") + data
             data = "window.messages=[];window.ipc={postMessage:s=>messages.push(JSON.parse(s))};\n" + data
         html = html.replace("@" + key + "@", data)
     return html
