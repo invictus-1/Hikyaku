@@ -32,6 +32,8 @@ struct Now {
     asked: usize,
     answered: Option<Instant>,
     changed: Option<Instant>,
+    /// When it was last made fewer.
+    eased: Option<Instant>,
     calm: Duration,
 }
 impl Default for Gauge {
@@ -63,10 +65,13 @@ impl Drop for Out<'_> {
 impl Now {
     fn judge(&mut self, start: Instant, end: Instant, slow: Duration) {
         if end - start >= slow {
-            // Those that waited through the same stall count once.
-            if self.changed.is_none_or(|c| start >= c) {
+            // Those that waited through the same stall count once. One that began
+            // later says that it's still too many, also if others were out then.
+            if self.eased.is_none_or(|c| start >= c) {
                 self.full = self.full.max(self.asked);
-                self.limit = Some((self.asked / 4).max(1));
+                let fewer = (self.asked / 4).max(1);
+                self.limit = Some(self.limit.map_or(fewer, |l| l.min(fewer)));
+                self.eased = Some(end);
                 self.calm = (self.calm * 2).min(CALM_MOST);
             }
             self.changed = Some(end);
@@ -89,6 +94,7 @@ impl Gauge {
                 asked: 0,
                 answered: None,
                 changed: None,
+                eased: None,
                 calm: calm / 2, // the first stall doubles it
             }),
             wake: Condvar::new(),
@@ -187,6 +193,16 @@ mod tests {
         assert_eq!(answer(&g, zero, 1, 130, 7), Some(1), "never fewer than one");
         assert_eq!(answer(&g, zero, 1, 200, 1), Some(1));
         assert_eq!(answer(&g, zero, 1, 300, 1), Some(2));
+    }
+    #[test]
+    fn stalls_that_overlap_all_count() {
+        let g = Gauge::default();
+        let zero = Instant::now();
+        assert_eq!(answer(&g, zero, 16, 0, 10), Some(4));
+        assert_eq!(answer(&g, zero, 15, 9, 10), Some(4), "began before");
+        // The drive freezes at four, too, and never are all of them back at once.
+        assert_eq!(answer(&g, zero, 4, 12, 10), Some(1));
+        assert_eq!(answer(&g, zero, 15, 23, 10), Some(1), "never more after a stall");
     }
     #[test]
     fn silence_is_only_while_nothing_answers() {
