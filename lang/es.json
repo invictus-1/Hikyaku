@@ -6,6 +6,7 @@
   "A file with this name appeared during the copy. It was left as it is": "Durante la copia apareció un archivo con este nombre. Se dejó como está",
   "A file with this name is already there": "Ya hay ahí un archivo con este nombre",
   "A folder can't be copied into itself": "Una carpeta no se puede copiar dentro de sí misma",
+  "A folder of its window couldn’t be removed. Nothing of yours is in it: {folder}": "No se pudo quitar una carpeta de su ventana. No contiene nada tuyo: {folder}",
   "A folder with this name is already there": "Ya hay ahí una carpeta con este nombre",
   "A name with characters Windows can't show was left out. Rename it first, or choose the folder it is in.": "Se omitió un nombre con caracteres que Windows no puede mostrar. Cámbialo primero o elige la carpeta en la que está.",
   "A newer Hikyaku is installed already. Remove it first if you really want this older one.": "Ya está instalada una versión más nueva de Hikyaku. Desinstálala primero si de verdad quieres esta más antigua.",
@@ -174,6 +175,7 @@
   "It is already in this folder": "Ya está en esta carpeta",
   "It isn't there any more": "Ya no está ahí",
   "Item changed while resolving its path": "El elemento cambió mientras se resolvía su ruta",
+  "Its settings couldn’t be removed from Windows’ registry.": "No se pudo quitar su configuración del Registro de Windows.",
   "Keep both": "Conservar ambos",
   "Language": "Idioma",
   "Last successful check {when}": "Última comprobación correcta: {when}",
@@ -263,6 +265,7 @@
   "Remove Hikyaku?": "¿Quitar Hikyaku?",
   "Remove from the list?": "¿Quitar de la lista?",
   "Remove list": "Quitar lista",
+  "Remove only the entry?": "¿Quitar solo la entrada?",
   "Remove the history of transfers and the settings too": "Quitar también el historial de transferencias y la configuración",
   "Remove||button: uninstall the program": "Quitar",
   "Removing Hikyaku": "Quitando Hikyaku",
@@ -312,6 +315,7 @@
   "Some changed after they were copied. They were kept.": "Algunos cambiaron después de copiarse. Se conservaron.",
   "Some hold extra data the new drive can't hold. They were kept.": "Algunos tienen datos adicionales que la unidad nueva no puede guardar. Se conservaron.",
   "Some of its history couldn’t be removed. It is in {folder}": "No se pudo quitar parte del historial. Está en {folder}",
+  "Some unfinished copies in {folder} couldn’t be removed. Another program may be using them.": "No se pudieron eliminar algunas copias sin terminar de {folder}. Puede que otro programa las esté usando.",
   "Something in it is open in another program. It was left where it is": "Algo de su interior está abierto en otro programa. Se dejó donde está",
   "Something unexpected stopped the setup. Try again.": "Algo inesperado detuvo la instalación. Inténtalo de nuevo.",
   "Something unexpected stopped the transfer. Finished files are complete. Open Recovery to go on.": "Algo inesperado detuvo la transferencia. Los archivos terminados están completos. Abre “Recuperación” para seguir.",
@@ -353,6 +357,7 @@
   "The drive stopped taking data": "La unidad dejó de aceptar datos",
   "The drive was disconnected. Connect it and resume the transfer in Recovery": "La unidad se desconectó. Conéctala y reanuda la transferencia en “Recuperación”",
   "The earlier file is at {path}": "El archivo anterior está en {path}",
+  "The entry is still in the list. Connect the drive or close that program, and try again. If you remove only the entry, Hikyaku can’t find these copies any more. Their names end in “-partial”.": "La entrada sigue en la lista. Conecta la unidad o cierra ese programa e inténtalo de nuevo. Si quitas solo la entrada, Hikyaku ya no podrá encontrar esas copias. Sus nombres acaban en “-partial”.",
   "The entry stays in the list.": "La entrada se queda en la lista.",
   "The file ended early. It may have changed, or its drive may be failing": "El archivo terminó antes de tiempo. Puede que haya cambiado o que su unidad esté fallando",
   "The file is too large for the destination's format": "El archivo es demasiado grande para el formato del destino",
@@ -381,7 +386,7 @@
   "This checksum doesn't belong to the chosen algorithm": "Esta suma de comprobación no corresponde al algoritmo elegido",
   "This drive can't hold extra data that belonged to the file: {names}.": "Esta unidad no puede guardar datos adicionales que pertenecían al archivo: {names}.",
   "This drive is formatted as FAT32, which can't hold files over 4 GB. exFAT or NTFS can": "Esta unidad tiene formato FAT32, que no admite archivos de más de 4 GB. exFAT o NTFS sí",
-  "This entry can’t be read. No files are changed.": "Esta entrada no se puede leer. No se cambia ningún archivo.",
+  "This entry can’t be read. No files are changed. Unfinished copies of it, ending in “-partial”, may still be in its destination.": "Esta entrada no se puede leer. No se cambia ningún archivo. En su destino puede haber todavía copias sin terminar, que acaban en “-partial”.",
   "This file has a second name elsewhere on its drive (a hard link). Copy it instead": "Este archivo tiene un segundo nombre en otro lugar de su unidad (un enlace físico). Cópialo en vez de moverlo",
   "This is a link to another place. Choose what it leads to": "Esto es un enlace a otro lugar. Elige aquello a lo que lleva",
   "This is only online. Open it once so that it is on this PC": "Esto solo está en línea. Ábrelo una vez para que esté en este PC",
@@ -404,6 +409,7 @@
   "Umi": "Umi",
   "Unable to verify the release version.": "No se pudo verificar el número de la versión.",
   "Unavailable": "No disponible",
+  "Unfinished copies, ending in “-partial”, couldn’t be removed. If there are any, they are in {folders}": "No se pudieron eliminar las copias sin terminar, que acaban en “-partial”. Si hay alguna, está en {folders}",
   "Unrecognized update settings. The saved record was left intact.": "Configuración de actualizaciones no reconocida. El registro guardado se dejó intacto.",
   "Up": "Subir",
   "Update available": "Actualización disponible",
@@ -447,6 +453,7 @@
   "You’re up to date.": "Tienes la última versión.",
   "in {time} s": "en {time} s",
   "{action} · copy {n}": "{action} · copia {n}",
+  "{folder} can’t be reached. Its drive isn’t connected, or the folder has another place or name now. Unfinished copies of this transfer may still be in it.": "No se puede acceder a {folder}. Su unidad no está conectada, o la carpeta tiene ahora otro lugar u otro nombre. Puede contener todavía copias sin terminar de esta transferencia.",
   "{h}h {m}m": "{h} h {m} min",
   "{m}m {s}s": "{m} min {s} s",
   "{name} and {n} more → {folder}": "{name} y {n} más → {folder}",
@@ -470,9 +477,9 @@
     "Ya existe un archivo",
     "Ya existen {n} archivos"
   ],
-  "{n} interrupted transfers can’t be resumed then.": [
-    "Una transferencia interrumpida ya no se podrá reanudar.",
-    "{n} transferencias interrumpidas ya no se podrán reanudar."
+  "{n} interrupted transfers can’t be resumed then. Their unfinished copies are removed.": [
+    "Una transferencia interrumpida ya no se podrá reanudar. Sus copias sin terminar se eliminan.",
+    "{n} transferencias interrumpidas ya no se podrán reanudar. Sus copias sin terminar se eliminan."
   ],
   "{n} items selected": [
     "{n} elemento elegido",

@@ -6,6 +6,7 @@
   "A file with this name appeared during the copy. It was left as it is": "复制期间出现了一个同名文件。它保持原样，未被改动",
   "A file with this name is already there": "那里已有同名文件",
   "A folder can't be copied into itself": "文件夹不能复制到它自身内部",
+  "A folder of its window couldn’t be removed. Nothing of yours is in it: {folder}": "无法移除其窗口使用的一个文件夹。里面没有你的任何内容：{folder}",
   "A folder with this name is already there": "那里已有同名文件夹",
   "A name with characters Windows can't show was left out. Rename it first, or choose the folder it is in.": "有一个名称含有 Windows 无法显示的字符，已被略过。请先重命名，或选择它所在的文件夹。",
   "A newer Hikyaku is installed already. Remove it first if you really want this older one.": "已安装更新版本的 Hikyaku。如果你确实想要这个旧版本，请先卸载新版本。",
@@ -174,6 +175,7 @@
   "It is already in this folder": "它已在此文件夹中",
   "It isn't there any more": "它已不在那里",
   "Item changed while resolving its path": "解析路径时，该项目发生了变化",
+  "Its settings couldn’t be removed from Windows’ registry.": "无法从 Windows 注册表中移除其设置。",
   "Keep both": "保留两者",
   "Language": "语言",
   "Last successful check {when}": "上次成功检查：{when}",
@@ -263,6 +265,7 @@
   "Remove Hikyaku?": "卸载 Hikyaku 吗？",
   "Remove from the list?": "从列表中移除吗？",
   "Remove list": "移除列表",
+  "Remove only the entry?": "仅移除条目？",
   "Remove the history of transfers and the settings too": "同时移除传输历史记录和设置",
   "Remove||button: uninstall the program": "卸载",
   "Removing Hikyaku": "正在卸载",
@@ -312,6 +315,7 @@
   "Some changed after they were copied. They were kept.": "有些文件在复制后发生了变化。它们已保留。",
   "Some hold extra data the new drive can't hold. They were kept.": "有些文件带有新驱动器无法保存的附加数据。它们已保留。",
   "Some of its history couldn’t be removed. It is in {folder}": "部分历史记录无法移除。它位于 {folder}",
+  "Some unfinished copies in {folder} couldn’t be removed. Another program may be using them.": "{folder} 中的部分未完成副本无法删除。可能有其他程序正在使用它们。",
   "Something in it is open in another program. It was left where it is": "其中有内容正被其他程序打开。它留在原处，未被移动",
   "Something unexpected stopped the setup. Try again.": "安装程序因意外问题而停止。请重试。",
   "Something unexpected stopped the transfer. Finished files are complete. Open Recovery to go on.": "传输因意外问题而停止。已完成的文件都是完整的。请打开“恢复”以继续。",
@@ -353,6 +357,7 @@
   "The drive stopped taking data": "驱动器停止接收数据",
   "The drive was disconnected. Connect it and resume the transfer in Recovery": "驱动器已断开。请重新连接，然后在“恢复”中继续传输",
   "The earlier file is at {path}": "先前的文件位于 {path}",
+  "The entry is still in the list. Connect the drive or close that program, and try again. If you remove only the entry, Hikyaku can’t find these copies any more. Their names end in “-partial”.": "该条目仍在列表中。请连接驱动器或关闭那个程序，然后重试。如果仅移除条目，Hikyaku 将再也找不到这些副本。它们的名称以“-partial”结尾。",
   "The entry stays in the list.": "该条目仍留在列表中。",
   "The file ended early. It may have changed, or its drive may be failing": "文件提前结束。它可能已被更改，或其驱动器即将损坏",
   "The file is too large for the destination's format": "文件过大，目标位置的格式不支持",
@@ -381,7 +386,7 @@
   "This checksum doesn't belong to the chosen algorithm": "此校验和不属于所选算法",
   "This drive can't hold extra data that belonged to the file: {names}.": "此驱动器无法保存原属于该文件的附加数据：{names}。",
   "This drive is formatted as FAT32, which can't hold files over 4 GB. exFAT or NTFS can": "此驱动器的格式为 FAT32，无法保存超过 4 GB 的文件。exFAT 或 NTFS 可以",
-  "This entry can’t be read. No files are changed.": "无法读取此条目。不会更改任何文件。",
+  "This entry can’t be read. No files are changed. Unfinished copies of it, ending in “-partial”, may still be in its destination.": "无法读取此条目。不会更改任何文件。其目标位置中可能仍有以“-partial”结尾的未完成副本。",
   "This file has a second name elsewhere on its drive (a hard link). Copy it instead": "此文件在其驱动器的其他位置还有第二个名称（硬链接）。请改为复制",
   "This is a link to another place. Choose what it leads to": "这是指向其他位置的链接。请选择它所指向的内容",
   "This is only online. Open it once so that it is on this PC": "此内容只存在于云端。请打开一次，使其保存到这台电脑上",
@@ -404,6 +409,7 @@
   "Umi": "Umi",
   "Unable to verify the release version.": "无法验证发布的版本号。",
   "Unavailable": "不可用",
+  "Unfinished copies, ending in “-partial”, couldn’t be removed. If there are any, they are in {folders}": "无法删除以“-partial”结尾的未完成副本。如果有，它们位于 {folders}",
   "Unrecognized update settings. The saved record was left intact.": "无法识别的更新设置。已保存的记录未被改动。",
   "Up": "上移",
   "Update available": "有可用更新",
@@ -447,6 +453,7 @@
   "You’re up to date.": "你使用的是最新版本。",
   "in {time} s": "用时 {time} 秒",
   "{action} · copy {n}": "{action} · 第 {n} 个复制",
+  "{folder} can’t be reached. Its drive isn’t connected, or the folder has another place or name now. Unfinished copies of this transfer may still be in it.": "无法访问 {folder}。其驱动器未连接，或者该文件夹现在的位置或名称已改变。其中可能仍有此传输的未完成副本。",
   "{h}h {m}m": "{h} 小时 {m} 分",
   "{m}m {s}s": "{m} 分 {s} 秒",
   "{name} and {n} more → {folder}": "{name} 和另外 {n} 项 → {folder}",
@@ -468,8 +475,8 @@
   "{n} files already exist": [
     "已有 {n} 个同名文件"
   ],
-  "{n} interrupted transfers can’t be resumed then.": [
-    "之后将无法继续 {n} 个中断的传输。"
+  "{n} interrupted transfers can’t be resumed then. Their unfinished copies are removed.": [
+    "之后将无法继续 {n} 个中断的传输。其未完成的副本会被删除。"
   ],
   "{n} items selected": [
     "已选择 {n} 个项目"

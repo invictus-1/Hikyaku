@@ -14,7 +14,7 @@
 2. Choose where they go. If something is already there, you decide before anything is written: skip it, keep both, or replace it. Replaced files aren't deleted: they go into a folder **Replaced files** with the date, under their own names.
 3. Press Start. You can pause or stop at any time.
 
-**Move** on the same drive is only a new name and takes a moment. To another drive, Hikyaku copies and checks everything first. Only then the originals go to the Recycle Bin. You can also have them deleted or left where they are.
+**Move** on the same drive is only a new name and takes a moment, unless you want the originals to stay: then it copies and checks as well. To another drive, Hikyaku copies and checks everything first. Only then the originals go to the Recycle Bin. You can also have them deleted or left where they are.
 
 **Test** reads files and shows their checksums, or checks them against a list (`.sha256`, `.sha512`, `.b3`, `.md5`).
 

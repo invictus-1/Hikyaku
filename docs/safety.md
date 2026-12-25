@@ -18,7 +18,7 @@ The file that was there is first renamed into **Replaced files** with the date, 
 
 ## Moving
 
-- **On the same drive** a move is a new name. No data is copied.
+- **On the same drive** a move is a new name. No data is copied. If you chose that the originals stay, it is copied and checked as to another drive.
 - **To another drive** everything is copied and checked. Then each original is looked at once more: if it changed since, it stays. The others go to the Recycle Bin, or are deleted, or stay, as you chose.
 - A drive without a Recycle Bin, such as most USB sticks, keeps its originals and says so. Hikyaku never lets Windows delete them for good unless you chose **Delete**.
 

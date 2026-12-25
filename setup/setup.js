@@ -56,7 +56,7 @@ window.receive = (v) => {
     by("allRow").hidden = !removing || !(i.used || i.theme);
     if (removing) {
       document.title = t("Remove Hikyaku");
-      by("unfinished").textContent = !i.unfinished ? "" : tn("{n} interrupted transfers can’t be resumed then.", i.unfinished);
+      by("unfinished").textContent = !i.unfinished ? "" : tn("{n} interrupted transfers can’t be resumed then. Their unfinished copies are removed.", i.unfinished);
       say(t("Remove Hikyaku?"), t("The program goes. Your files stay as they are, copies and originals."));
       buttons(t("Remove||button: uninstall the program"), t("Cancel"));
       by("note").textContent = "";
@@ -88,6 +88,15 @@ function end(v) {
     wanted = 1;
   }
 }
+/** What a removal had to leave behind, each by its own name. Nothing: "". */
+function stayed(left) {
+  return [
+    left?.copies?.length && t("Unfinished copies, ending in “-partial”, couldn’t be removed. If there are any, they are in {folders}", { folders: left.copies.join(", ") }),
+    left?.history && t("Some of its history couldn’t be removed. It is in {folder}", { folder: left.history }),
+    left?.settings && t("Its settings couldn’t be removed from Windows’ registry."),
+    left?.engine && t("A folder of its window couldn’t be removed. Nothing of yours is in it: {folder}", { folder: left.engine }),
+  ].filter(Boolean).join("\n");
+}
 function finish(v) {
   result = null;
   by("track").hidden = true;
@@ -101,7 +110,7 @@ function finish(v) {
   stage = "done";
   delivered = now;
   if (removing) {
-    say(t("Hikyaku is gone"), v.left ? t("Some of its history couldn’t be removed. It is in {folder}", { folder: v.left }) : t("Thank you for trying it. Take care of your files."));
+    say(t("Hikyaku is gone"), stayed(v.left) || t("Thank you for trying it. Take care of your files."));
     buttons(t("Close"), "");
   } else {
     say(t("Delivered"), v.warn || t("Hikyaku is ready. You find it in the Start menu."));

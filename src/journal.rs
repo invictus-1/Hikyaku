@@ -425,9 +425,29 @@ pub fn reviewed_action(
         RecoveryAction::Recheck => recheck_record(dir, id, c, Some(revision)),
     }
 }
+/// Unfinished copies that couldn't be removed, or not even looked for.
+#[derive(Debug, PartialEq)]
+pub struct Left {
+    /// The destination of their transfer.
+    pub folder: PathBuf,
+    /// It can't be reached.
+    pub away: bool,
+}
+impl Left {
+    pub fn why(&self) -> String {
+        let folder = shown(&self.folder);
+        let text = if self.away {
+            key("{folder} can’t be reached. Its drive isn’t connected, or the folder has another place or name now. Unfinished copies of this transfer may still be in it.")
+        } else {
+            key("Some unfinished copies in {folder} couldn’t be removed. Another program may be using them.")
+        };
+        fill(text, &[("folder", &folder)])
+    }
+}
 /// Takes a record out of the list, with the unfinished copies it left behind.
-/// Finished copies and originals stay as they are.
-pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
+/// Finished copies and originals stay as they are. If some would stay behind, the
+/// record is all that knows of them: then it stays, too, unless `anyway`.
+pub fn forget(dir: &Path, id: &str, anyway: bool) -> io::Result<Option<Left>> {
     validate_id(id)?;
     let path = dir.join(id);
     let mut file = OpenOptions::new()
@@ -436,20 +456,41 @@ pub fn forget(dir: &Path, id: &str) -> io::Result<()> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)?;
     plain(&file.metadata()?)?;
-    if let Ok(saved) = read(&mut file)
-        && !saved.closed
-        && let Ok(root) = locate(&saved.head)
-    {
-        sweep(&root, &mark(id), &saved.items, &saved.states, false);
+    let left = match read(&mut file) {
+        Ok(saved) if !saved.closed => match locate(&saved.head) {
+            Ok(root) => {
+                let clean = sweep(&root, &mark(id), &saved.items, &saved.states, false);
+                (!clean).then_some(Left {
+                    folder: root,
+                    away: false,
+                })
+            }
+            Err(_) => Some(Left {
+                folder: saved.head.root,
+                away: true,
+            }),
+        },
+        _ => None,
+    };
+    if left.is_none() || anyway {
+        remove(&file)?;
     }
-    remove(&file)
+    Ok(left)
 }
 /// Every unfinished copy carries the mark of its transfer in its name.
 fn mark(id: &str) -> String {
     format!("{}-partial", &blake3::hash(id.as_bytes()).to_hex()[..16])
 }
 /// Removes the unfinished copies of one transfer. `keep` can still be continued.
-fn sweep(root: &Path, mark: &str, items: &[Item], states: &HashMap<usize, State>, keep: bool) {
+/// Says whether none was left behind.
+fn sweep(
+    root: &Path,
+    mark: &str,
+    items: &[Item],
+    states: &HashMap<usize, State>,
+    keep: bool,
+) -> bool {
+    let mut clean = true;
     let kept = states
         .values()
         .filter(|s| keep && s.done.is_none())
@@ -461,23 +502,28 @@ fn sweep(root: &Path, mark: &str, items: &[Item], states: &HashMap<usize, State>
         .filter_map(|i| i.rel.parent())
         .collect::<HashSet<_>>();
     for place in places {
-        for e in fs::read_dir(root.join(place))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        let list = match fs::read_dir(root.join(place)) {
+            Ok(list) => list,
+            Err(e) => {
+                // A folder that was never made has nothing in it.
+                clean &= e.kind() == io::ErrorKind::NotFound;
+                continue;
+            }
+        };
+        for e in list {
+            let Ok(e) = e else {
+                clean = false;
+                break;
+            };
             let name = e.file_name();
             let text = name.to_string_lossy();
             let ours = text.contains(".hikyaku-") && text.ends_with(mark);
-            if ours
-                && !kept.contains(name.as_os_str())
-                && let Ok(file) = open(&e.path(), true)
-                && file.metadata().is_ok_and(|m| plain(&m).is_ok())
-            {
-                let _ = remove(&file);
+            if ours && !kept.contains(name.as_os_str()) {
+                clean &= open(&e.path(), true).and_then(|f| remove(&f)).is_ok();
             }
         }
     }
+    clean
 }
 
 /// Finds the destination again, also if its drive has another letter by now.

@@ -150,7 +150,10 @@ p {
 }
 #lead {
   min-height: 63px;
+  max-height: 210px;
+  overflow: auto;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 #lead.bad {
   color: var(--error);

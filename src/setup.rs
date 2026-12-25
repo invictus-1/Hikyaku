@@ -7,7 +7,7 @@
 //! `--silent` works without a window and says how it went with its exit code.
 use crate::explorer;
 use hikyaku::{
-    transfer::{history, pending},
+    transfer::{forget, history, pending},
     words::{self, key, sentences, tr},
 };
 use serde_json::{Value, json};
@@ -441,7 +441,37 @@ fn list(place: &Place) -> io::Result<()> {
 /// Takes the program away. Never a copied file or an original. `everything`: the
 /// records of transfers and the settings too. Returns the folder if some of that
 /// couldn't be removed.
-fn remove(place: &Place, everything: bool, at: &dyn Fn(f64)) -> Result<Option<PathBuf>, Stop> {
+/// What a removal had to leave behind.
+#[derive(Debug, Default, PartialEq)]
+struct Leftover {
+    /// Records of transfers.
+    history: bool,
+    settings: bool,
+    /// The page's own folder. There's nothing of the person's in it.
+    engine: bool,
+    /// Destinations that still have unfinished copies, or may have some.
+    copies: Vec<PathBuf>,
+}
+impl Leftover {
+    /// For the page: only what there is.
+    fn told(&self, place: &Place) -> Value {
+        let folder = |stays: bool, p: PathBuf| stays.then_some(p);
+        let copies = self.copies.iter().map(|p| {
+            let p = p.to_string_lossy();
+            match p.strip_prefix(r"\\?\UNC\") {
+                Some(rest) => format!(r"\\{rest}"),
+                None => p.trim_start_matches(r"\\?\").to_owned(),
+            }
+        });
+        json!({
+            "history": folder(self.history, place.jobs()),
+            "settings": self.settings,
+            "engine": folder(self.engine, place.home.join("WebView2")),
+            "copies": copies.collect::<Vec<_>>(),
+        })
+    }
+}
+fn remove(place: &Place, everything: bool, at: &dyn Fn(f64)) -> Result<Leftover, Stop> {
     if !place.plain() {
         return Err(Stop::Link);
     }
@@ -464,32 +494,45 @@ fn remove(place: &Place, everything: bool, at: &dyn Fn(f64)) -> Result<Option<Pa
     at(0.7);
     // What the page's engine keeps for itself. There's nothing of the person's in it.
     let engine = place.home.join("WebView2");
-    let mut left = plain_folder(&engine) && patient(|| fs::remove_dir_all(&engine)).is_err();
+    let mut left = Leftover {
+        engine: plain_folder(&engine) && patient(|| fs::remove_dir_all(&engine)).is_err(),
+        ..Default::default()
+    };
     let user = RegKey::predef(HKEY_CURRENT_USER);
     if everything {
-        left |= forget_records(&place.jobs()).is_err();
-        left |= matches!(user.delete_subkey_all(&place.settings), Err(e) if e.kind() != ErrorKind::NotFound);
+        left.history = forget_records(&place.jobs(), &mut left.copies).is_err();
+        left.settings = matches!(user.delete_subkey_all(&place.settings), Err(e) if e.kind() != ErrorKind::NotFound);
     }
     let _ = fs::remove_dir(&place.home);
     at(0.9);
     let _ = user.delete_subkey_all(&place.listed);
     at(1.0);
-    Ok(left.then(|| place.home.clone()))
+    Ok(left)
 }
 fn plain_folder(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.file_attributes() & REPARSE == 0)
 }
-/// Only our own records, by their name.
-fn forget_records(jobs: &Path) -> io::Result<()> {
+/// Only our own records, by their name, and with each the unfinished copies it
+/// knows of. `copies` gets the places of those that stay.
+fn forget_records(jobs: &Path, copies: &mut Vec<PathBuf>) -> io::Result<()> {
     if !plain_folder(jobs) {
         return Ok(());
     }
+    let mut whole = Ok(());
     for entry in fs::read_dir(jobs)? {
         let path = entry?.path();
         if path.extension().is_some_and(|x| x == "job") {
-            gone(&path)?;
+            let id = path.file_name().unwrap_or_default().to_string_lossy();
+            if let Ok(Some(left)) = forget(jobs, &id, true)
+                && !copies.contains(&left.folder)
+            {
+                copies.push(left.folder);
+            }
+            // One that can't be read, or has another name than ours.
+            whole = whole.and(gone(&path));
         }
     }
+    whole?;
     // Something else in it stays, and so does the folder.
     let _ = fs::remove_dir(jobs);
     Ok(())
@@ -652,7 +695,7 @@ fn work(mode: Mode, place: &Place, me: &Path, choice: &Value, at: &dyn Fn(f64)) 
             json!({"done":true,"warn":warn})
         }),
         Mode::Remove => remove(place, choice["everything"] == true, at)
-            .map(|left| json!({"done":true,"left":left})),
+            .map(|left| json!({"done":true,"left":left.told(place)})),
     };
     done.unwrap_or_else(|e| json!({"done":true,"error":e.text()}))
 }
@@ -892,7 +935,7 @@ mod tests {
         fs::write(place.program.join("mine.txt"), "mine").unwrap();
         fs::create_dir_all(place.home.join(r"WebView2\Cache")).unwrap();
         // The records stay unless the person says otherwise.
-        assert_eq!(remove(&place, false, &|_| ()).unwrap(), None);
+        assert_eq!(remove(&place, false, &|_| ()).unwrap(), Leftover::default());
         assert!(!place.exe().exists() && !place.start_menu.exists());
         assert!(!place.explorer.part().exists());
         assert_eq!(place.explorer.now(), explorer::Choice::off());
@@ -904,9 +947,71 @@ mod tests {
                 .open_subkey(&place.listed)
                 .is_err()
         );
-        assert_eq!(remove(&place, true, &|_| ()).unwrap(), None);
+        assert_eq!(remove(&place, true, &|_| ()).unwrap(), Leftover::default());
         assert!(!place.jobs().join("1-2.job").exists());
         assert!(place.jobs().join("note.txt").is_file());
+        forget_corner(&place);
+    }
+
+    /// A transfer that didn't get to its end, with an unfinished copy beside the others.
+    fn interrupted(base: &Path, place: &Place, name: &str) -> (PathBuf, PathBuf) {
+        use hikyaku::transfer::{Control, Job, run_saved};
+        let (from, to) = (base.join(name).join("from"), base.join(name).join("to"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(from.join("a"), "a").unwrap();
+        fs::write(from.join("b"), "b").unwrap();
+        let before = pending(&place.jobs()).unwrap().len();
+        // One of them is in use, so the transfer stays unfinished.
+        let _held = fs::File::options().read(true).write(true).share_mode(0).open(from.join("b"));
+        let job: Job = serde_json::from_value(json!({"sources":[from],"destination":to,"mode":"copy",
+            "conflict":"skip","algorithm":"BLAKE3","workers":0})).unwrap();
+        run_saved(&job, &Control::default(), &place.jobs()).unwrap();
+        let all = pending(&place.jobs()).unwrap();
+        assert_eq!(all.len(), before + 1);
+        let id = all.iter().map(|p| p.id()).max().unwrap();
+        let mark = &blake3::hash(id.as_bytes()).to_hex()[..16];
+        let part = to.join("from").join(format!("b.hikyaku-1-1-{mark}-partial"));
+        fs::write(&part, "half").unwrap();
+        (to, part)
+    }
+    #[test]
+    fn removing_the_history_names_what_stays() {
+        let (base, place) = made_up("history");
+        install(&place, &harmless(), None, None, &|_| ()).unwrap();
+        let (near, part) = interrupted(&base, &place, "near");
+        let somebodys = near.join("from").join("x.hikyaku-1-1-0123456789abcdef-partial");
+        fs::write(&somebodys, "theirs").unwrap();
+        let (far, lost) = interrupted(&base, &place, "far");
+        let away = base.join("away");
+        fs::rename(&far, &away).unwrap();
+        // With the history kept, its copies are still known.
+        assert_eq!(remove(&place, false, &|_| ()).unwrap(), Leftover::default());
+        assert!(part.is_file() && pending(&place.jobs()).unwrap().len() == 2);
+
+        install(&place, &harmless(), None, None, &|_| ()).unwrap();
+        let left = remove(&place, true, &|_| ()).unwrap();
+        assert!(!part.exists() && somebodys.is_file() && near.join("from/a").is_file());
+        assert!(!place.jobs().exists());
+        assert_eq!(left.copies.len(), 1);
+        assert!(left.copies[0].ends_with(far.strip_prefix(&base).unwrap()));
+        assert!(!left.history && !left.engine && !left.settings);
+        let told = left.told(&place)["copies"][0].as_str().unwrap().to_owned();
+        assert!(!told.starts_with(r"\\?\") && told.ends_with(r"far\to"));
+        assert!(away.join("from").join(lost.file_name().unwrap()).is_file());
+        forget_corner(&place);
+    }
+    #[test]
+    fn a_stuck_folder_of_the_window_is_not_called_history() {
+        let (_, place) = made_up("engine");
+        install(&place, &harmless(), None, None, &|_| ()).unwrap();
+        let engine = place.home.join("WebView2");
+        fs::create_dir_all(&engine).unwrap();
+        fs::write(engine.join("lock"), "x").unwrap();
+        let held = fs::File::options().read(true).share_mode(1).open(engine.join("lock"));
+        let left = remove(&place, true, &|_| ()).unwrap();
+        assert_eq!(left, Leftover { engine: true, ..Default::default() });
+        drop(held);
         forget_corner(&place);
     }
 

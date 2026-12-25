@@ -512,7 +512,7 @@ impl Ctx<'_> {
         let src = self
             .c
             .gauge
-            .ask(|| Direct::source(&item.src, self.moving()))?;
+            .ask(|| Direct::source(&item.src, self.job.leaves()))?;
         let m = src.0.metadata()?;
         let size = m.len();
         // The scan may be older than the file.
@@ -533,7 +533,7 @@ impl Ctx<'_> {
                 "This drive is formatted as FAT32, which can't hold files over 4 GB. exFAT or NTFS can",
             ));
         }
-        if self.moving() && opened.version.id.links > 1 {
+        if self.job.leaves() && opened.version.id.links > 1 {
             return Err(issue(
                 "This file has a second name elsewhere on its drive (a hard link). Copy it instead",
             ));
@@ -568,7 +568,7 @@ impl Ctx<'_> {
         }
         // On one drive a move only changes the name. No byte is written, so none
         // can get lost.
-        if self.moving() && opened.version.id.volume == volume.serial {
+        if self.job.leaves() && opened.version.id.volume == volume.serial {
             let mut detail = String::new();
             match self.publish(item, &opened.src.0, &opened.basic, &mut detail) {
                 Ok(target) => {

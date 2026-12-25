@@ -165,14 +165,18 @@ fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()
     let c = ctx.c;
     let mut done = std::mem::take(&mut *ctx.done.lock().unwrap());
     let mut result = Farewell::default();
-    if done.is_empty() {
-        clear_folders(folders);
-        return Ok(());
-    }
     if ctx.job.originals == Originals::Keep {
+        // Empty folders are originals, too.
+        if done.is_empty() {
+            return Ok(());
+        }
         result.kept = done.len();
         result.why = tr("The originals were kept, as chosen.").into();
         *c.farewell.lock().unwrap() = Some(result);
+        return Ok(());
+    }
+    if done.is_empty() {
+        clear_folders(folders);
         return Ok(());
     }
     c.phase(

@@ -597,6 +597,11 @@ function removeButton(id, why) {
   b.onclick = () => confirmAction(t("Remove from the list?"), why, () => send("forget", {id}));
   return b;
 }
+/** Unfinished copies would stay behind, and only this entry knows of them. */
+function leftover(id, why) {
+  confirmAction(t("Remove only the entry?"), why + "\n\n" + t("The entry is still in the list. Connect the drive or close that program, and try again. If you remove only the entry, Hikyaku can’t find these copies any more. Their names end in “-partial”."),
+    () => send("forget", {id, anyway: true}));
+}
 function forgot(id) {
   jobIndex.get(id)?.card.remove();
   jobIndex.delete(id);
@@ -643,7 +648,7 @@ function recovery({jobs: rows, request, older, historyError}) {
       card.textContent = t("Unavailable") + " · " + id + " · " + problem;
       const actions = document.createElement("div");
       actions.className = "jobActions";
-      actions.append(removeButton(id, t("This entry can’t be read. No files are changed.")));
+      actions.append(removeButton(id, t("This entry can’t be read. No files are changed. Unfinished copies of it, ending in “-partial”, may still be in its destination.")));
       card.prepend(actions);
       list.append(card);
       continue;
@@ -1047,6 +1052,7 @@ window.receive = (v) => {
   } else if (v.manifest) {
     if (mode==="test" && !running && !finished) setList(v.manifest);
   } else if (v.rows) gotRows(v);
+  else if (v.leftover) leftover(v.leftover, v.why);
   else if (v.forgot) forgot(v.forgot);
   else if ("retry" in v) retry(v.retry);
   else if ("over" in v) by("paths").classList.toggle("over", v.over && !running && !finished);

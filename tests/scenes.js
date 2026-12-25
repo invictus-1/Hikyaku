@@ -67,6 +67,7 @@ function scenes(said) {
     delete: (w) => { chosen(w, "move"); by(w, "originals").value = "delete"; by(w, "originals").onchange?.({ target: by(w, "originals") }); by(w, "go").click(); },
     replace: (w) => { chosen(w); by(w, "conflict").value = "newer"; by(w, "conflict").onchange?.({ target: by(w, "conflict") }); by(w, "go").click(); },
     conflicts: (w) => { start(w, "move"); w.receive({ count: 12, collisions, moving: true }); },
+    leftover: (w) => { history(w); w.receive({ leftover: "215-1.job", why: said("Some unfinished copies in {folder} couldn’t be removed. Another program may be using them.").replace("{folder}", "E:\\Sicherung") }); },
     toast: (w) => { open(w); by(w, "go").click(); w.receive({ warn: said("Something unexpected stopped the transfer. Finished files are complete. Open Recovery to go on.") }); },
   };
   const info = (w, more) => w.receive({ info: { version: "1.0.1", theme: w.look || "pine", fresh: true, ...more } });
@@ -79,6 +80,7 @@ function scenes(said) {
     warned: (w) => { info(w, {}); by(w, "go").click(); w.finish({ warn: said("Hikyaku is installed, but Windows refused a shortcut or its entry in the list of apps.") }); },
     remove: (w) => info(w, { removing: true, used: true, unfinished: 5 }),
     gone: (w) => { info(w, { removing: true, used: true }); by(w, "go").click(); w.finish({}); },
+    stayed: (w) => { info(w, { removing: true, used: true }); by(w, "go").click(); w.finish({ left: { copies: ["E:\\Sicherung\\Fotos", "\\\\Server\\Sicherung"], history: "C:\\Users\\x\\AppData\\Local\\Hikyaku\\Jobs", settings: true, engine: "C:\\Users\\x\\AppData\\Local\\Hikyaku\\WebView2" } }); },
   };
   return { window, setup };
 }

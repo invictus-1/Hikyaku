@@ -7,10 +7,6 @@
     "A file already exists",
     "{n} files already exist"
   ],
-  "{n} interrupted transfers can’t be resumed then.": [
-    "One interrupted transfer can’t be resumed then.",
-    "{n} interrupted transfers can’t be resumed then."
-  ],
   "{n} items selected": [
     "{n} item selected",
     "{n} items selected"
@@ -38,5 +34,9 @@
   "{n} waiting copies will leave the queue. No files will be changed.": [
     "{n} waiting copy will leave the queue. No files will be changed.",
     "{n} waiting copies will leave the queue. No files will be changed."
+  ],
+  "{n} interrupted transfers can’t be resumed then. Their unfinished copies are removed.": [
+    "One interrupted transfer can’t be resumed then. Its unfinished copies are removed.",
+    "{n} interrupted transfers can’t be resumed then. Their unfinished copies are removed."
   ]
 }

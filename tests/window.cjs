@@ -297,6 +297,16 @@ for (const cut of [false,true]) {
   remove()[0].click();
   by("approve").click();
   assert.deepEqual(messages.at(-1),{cmd:"forget",id:"215-1.job"});
+  // Its unfinished copies can't be reached: the entry stays, and only a second yes lets go of it.
+  w.receive({leftover:"215-1.job",why:"E: can’t be reached."});
+  assert.equal(by("joblist").childElementCount,2);
+  assert(by("confirm").open);
+  assert.match(by("explain").textContent,/^E: can’t be reached\.[^]*-partial/);
+  by("confirm").close();
+  assert.deepEqual(messages.at(-1),{cmd:"forget",id:"215-1.job"});
+  w.receive({leftover:"215-1.job",why:"E: can’t be reached."});
+  by("approve").click();
+  assert.deepEqual(messages.at(-1),{cmd:"forget",id:"215-1.job",anyway:true});
   w.receive({forgot:"215-1.job"});
   assert.equal(by("joblist").childElementCount,1);
   remove()[0].click();

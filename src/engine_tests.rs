@@ -555,11 +555,11 @@ fn a_forgotten_transfer_leaves_only_whole_files() {
     assert_eq!(p.found().len(), 1);
     let other = strays(&p);
     let id = pending(&p.jobs).unwrap()[0].id().to_owned();
-    forget(&p.jobs, &id).unwrap();
+    assert_eq!(forget(&p.jobs, &id, false).unwrap(), None);
     fs::remove_file(other).unwrap();
     assert!(p.found().is_empty());
     assert!(pending(&p.jobs).unwrap().is_empty());
-    assert!(forget(&p.jobs, "../x.job").is_err());
+    assert!(forget(&p.jobs, "../x.job", false).is_err());
 }
 
 #[test]
@@ -740,6 +740,39 @@ fn testing_only_reads() {
 }
 
 #[test]
+fn an_unfinished_copy_is_never_lost_sight_of() {
+    let p = place("leftover");
+    p.file("large.bin", &data(BLOCK * 60, 3));
+    interrupted(&p, BLOCK as u64 * 10);
+    let part = p.dst.join(&p.found()[0].0);
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    let still = |away| {
+        let left = forget(&p.jobs, &id, false).unwrap().unwrap();
+        assert_eq!((left.folder.as_path(), left.away), (p.dst.as_path(), away));
+        assert!(left.why().contains(&shown(&p.dst)));
+        assert_eq!(pending(&p.jobs).unwrap().len(), 1, "its record stays");
+    };
+    // The destination is gone, as on a drive that was pulled out.
+    let away = p.root.join("away");
+    fs::rename(&p.dst, &away).unwrap();
+    still(true);
+    fs::rename(&away, &p.dst).unwrap();
+    // Another program has it open.
+    let held = File::options().read(true).share_mode(1).open(&part).unwrap();
+    still(false);
+    assert!(part.exists());
+    drop(held);
+    assert_eq!(forget(&p.jobs, &id, false).unwrap(), None);
+    assert!(!part.exists() && pending(&p.jobs).unwrap().is_empty());
+    // Whoever wants it can let go of the record alone.
+    interrupted(&p, BLOCK as u64 * 10);
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    fs::rename(&p.dst, &away).unwrap();
+    assert!(forget(&p.jobs, &id, true).unwrap().is_some());
+    assert!(pending(&p.jobs).unwrap().is_empty());
+}
+
+#[test]
 fn small_helpers() {
     let name = |s: &str| fold(s.encode_utf16());
     assert_eq!(name("Datei"), name("dATEI"));
@@ -765,7 +798,7 @@ fn a_record_from_an_early_preview_is_named_and_can_go() {
     for entry in &list {
         assert!(matches!(entry, Pending::Unavailable { .. }));
         assert!(resume(&p.jobs, entry.id(), &Control::default()).is_err());
-        forget(&p.jobs, entry.id()).unwrap();
+        assert_eq!(forget(&p.jobs, entry.id(), false).unwrap(), None);
     }
     assert!(history(&p.jobs).unwrap().is_empty());
 }
@@ -875,6 +908,85 @@ fn a_move_on_one_drive_is_a_rename() {
     assert_eq!(fs::read(p.out("a/f")).unwrap(), b"1");
     assert_eq!(fs::read(p.src.join("a/f")).unwrap(), b"second");
     assert!(!p.src.join("a/g").exists());
+}
+#[test]
+#[ignore = "test PC"]
+fn originals_that_stay_are_copied_on_one_drive_too() {
+    let p = place("stay");
+    let big = data(BLOCK * 2 + 5, 1);
+    let whole = |c: &Control, files: usize| {
+        clean(c);
+        assert_eq!(fs::read(p.src.join("b")).unwrap(), big);
+        assert_eq!(fs::read(p.src.join("a/f")).unwrap(), b"1");
+        assert!(p.src.join("empty").is_dir());
+        assert_eq!(fs::read(p.out("b")).unwrap(), big);
+        assert!(p.out("empty").is_dir());
+        assert_eq!(status(c, "b").status, "Verified");
+        let f = c.farewell.lock().unwrap().clone().unwrap();
+        assert_eq!((f.gone, f.kept), (0, files));
+        assert!(pending(&p.jobs).unwrap().is_empty());
+        p.no_leftovers();
+    };
+    p.file("a/f", b"1");
+    p.file("b", &big);
+    fs::create_dir(p.src.join("empty")).unwrap();
+    // Nothing is there yet: a whole folder would only get a new name.
+    let c = Control::default();
+    run_saved(&move_job(&p, Originals::Keep), &c, &p.jobs).unwrap();
+    whole(&c, 2);
+    assert!(c.checked.load(Relaxed) >= big.len() as u64, "read back");
+    // The folder is there: file by file, one of them skipped, and nothing cleared away.
+    fs::remove_file(p.out("b")).unwrap();
+    let c = Control::default();
+    run_saved(&move_job(&p, Originals::Keep), &c, &p.jobs).unwrap();
+    whole(&c, 1);
+    assert_eq!(c.skipped.load(Relaxed), 1);
+    let c = Control::default();
+    run_saved(&move_job(&p, Originals::Keep), &c, &p.jobs).unwrap();
+    assert_eq!(c.skipped.load(Relaxed), 2);
+    assert!(p.src.join("empty").is_dir() && p.src.join("b").is_file());
+    // Replacing puts the old one aside and keeps the new one's original.
+    fs::write(p.out("b"), b"old").unwrap();
+    let mut job = move_job(&p, Originals::Keep);
+    job.conflict = Conflict::Ask;
+    let c = Control::default();
+    run_interactive(&job, &c, &p.jobs, &|_| Ok(Conflict::Replace)).unwrap();
+    whole(&c, 2);
+    // Two names of one file are no reason to refuse.
+    fs::hard_link(p.src.join("b"), p.src.join("c")).unwrap();
+    job.conflict = Conflict::Both;
+    let c = Control::default();
+    run_saved(&job, &c, &p.jobs).unwrap();
+    clean(&c);
+    assert!(p.src.join("c").is_file() && p.out("b (2)").is_file() && p.out("c").is_file());
+}
+#[test]
+#[ignore = "test PC"]
+fn originals_that_stay_also_stay_after_an_interruption() {
+    let p = place("stay-later");
+    let bytes = data(BLOCK * 60, 4);
+    p.file("large", &bytes);
+    p.file("small", b"small");
+    let c = Control::default();
+    let job = move_job(&p, Originals::Keep);
+    thread::scope(|s| {
+        let t = s.spawn(|| run_saved(&job, &c, &p.jobs));
+        while c.bytes.load(Relaxed) < BLOCK as u64 * 10 && !t.is_finished() {
+            thread::yield_now();
+        }
+        c.stop();
+        assert_eq!(t.join().unwrap().unwrap_err().to_string(), "Stopped");
+    });
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    let c = Control::default();
+    resume(&p.jobs, &id, &c).unwrap();
+    clean(&c);
+    assert_eq!(fs::read(p.src.join("large")).unwrap(), bytes);
+    assert_eq!(fs::read(p.src.join("small")).unwrap(), b"small");
+    assert_eq!(fs::read(p.out("large")).unwrap(), bytes);
+    assert_eq!(fs::read(p.out("small")).unwrap(), b"small");
+    assert_eq!(c.farewell.lock().unwrap().clone().unwrap().gone, 0);
+    p.no_leftovers();
 }
 /// Needs a second drive in HIKYAKU_OTHER.
 fn other(name: &str) -> Place {

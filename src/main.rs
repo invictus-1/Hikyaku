@@ -558,9 +558,11 @@ impl App {
             "forget" if !self.running => {
                 let dir = self.jobs.clone();
                 let id = v["id"].as_str().unwrap_or("").to_owned();
+                let anyway = v["anyway"] == true;
                 self.beside(move || {
-                    Some(match folder(dir.as_deref()).and_then(|d| forget(d, &id)) {
-                        Ok(()) => json!({ "forgot": id }),
+                    Some(match folder(dir.as_deref()).and_then(|d| forget(d, &id, anyway)) {
+                        Ok(Some(left)) if !anyway => json!({ "leftover": id, "why": left.why() }),
+                        Ok(_) => json!({ "forgot": id }),
                         Err(e) => json!({"warn":sentences(&[tr("The entry stays in the list."), &e.to_string()])}),
                     })
                 });

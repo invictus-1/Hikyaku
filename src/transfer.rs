@@ -45,7 +45,7 @@ use engine::{Ctx, dispatch};
 pub use gauge::Gauge;
 use journal::{Done, Head, Journal, Line, Proof};
 pub use journal::{
-    HistoryPage, Pending, RecoveryAction, forget, history, history_page, pending, recheck, resume,
+    HistoryPage, Left, Pending, RecoveryAction, forget, history, history_page, pending, recheck, resume,
     reviewed_action,
 };
 pub use manifest::{export_manifest, verify_manifest};
@@ -68,7 +68,7 @@ pub enum Conflict {
     Ask,
     Replace,
 }
-/// What becomes of the originals after a move to another drive.
+/// What becomes of the originals after a move. On one drive the first two are the same: a new name.
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Originals {
@@ -154,6 +154,13 @@ fn told(s: impl Into<String>) -> io::Error {
 const STOPPED_BY_HAND: &str = "Stopped";
 fn stopped() -> io::Error {
     told(STOPPED_BY_HAND)
+}
+impl Job {
+    /// Whether the originals are to be gone afterwards. If not, a move is a copy, also
+    /// on one drive: another name would take them away from their place.
+    fn leaves(&self) -> bool {
+        self.mode == Mode::Move && self.originals != Originals::Keep
+    }
 }
 impl Control {
     pub fn profiled() -> Self {
@@ -809,7 +816,7 @@ fn prepare(
     let mut whole = vec![];
     for (src, rel) in &roots {
         c.phase(src, tr("Looking through"));
-        if moving
+        if job.leaves()
             && let Some(v) = &volume
             && src
                 .parent()
@@ -881,7 +888,7 @@ fn prepare(
         let mut needed = 0;
         for (item, taken) in plan.items.iter().zip(&taken) {
             let folder = item.src.parent().unwrap_or(&item.src);
-            let renamed = moving
+            let renamed = job.leaves()
                 && *near
                     .entry(folder)
                     .or_insert_with(|| Volume::of(folder).is_ok_and(|s| s.same(v)));
