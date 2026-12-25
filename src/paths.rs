@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn handle_resolution_matches_windows_on_local_fixture() {
-        for path in ["local", "Cargo.toml"] {
+        for path in ["src", "Cargo.toml"] {
             let expected = Path::new(path).canonicalize().unwrap();
             let (root, full) = drive_path(&expected).unwrap();
             let original = std::env::current_dir().unwrap().join(path);

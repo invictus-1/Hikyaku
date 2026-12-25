@@ -6,8 +6,10 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 const { build, table, bracketed, say, LANGUAGES } = require("./languages.cjs");
-const home = path.join(__dirname, "../local/test-browsers/chromium_headless_shell-1148/chrome-win/headless_shell.exe");
+// HIKYAKU_BROWSER: another Chromium, where this one is missing.
+const home = process.env.HIKYAKU_BROWSER || path.join(__dirname, "../local/test-browsers/chromium_headless_shell-1148/chrome-win/headless_shell.exe");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "hikyaku-layout-"));
+process.on("exit", () => { try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }); } catch {} });
 const list = fs.readFileSync(path.join(__dirname, "scenes.js"), "utf8");
 const SIZES = { window: [[774, 584], [650, 530]], setup: [[820, 520]] };
 const THEMES = ["pine", "dusk", "snow", "sakura", "umi", "momiji", "sumi"];
@@ -105,7 +107,7 @@ function picture(folder, l, part, name, look = "pine") {
 module.exports = { measure, picture, THEMES };
 if (require.main === module) {
   const [folder, ...names] = process.argv.slice(2);
-  if (folder) for (const l of names) for (const [part, pages] of [["window", ["copy", "running", "failed", "settings", "updates", "recovery", "conflicts", "delete"]], ["setup", ["install", "remove"]]]) for (const name of pages) picture(folder, l, part, name);
+  if (folder) for (const l of names) for (const [part, pages] of [["window", ["copy", "running", "small", "stalled", "failed", "settings", "updates", "recovery", "conflicts", "delete"]], ["setup", ["install", "remove"]]]) for (const name of pages) picture(folder, l, part, name);
   else {
     const { count, found } = measure([...LANGUAGES, "long"], ["pine"]);
     console.log(found.join("\n"));

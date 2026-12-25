@@ -148,7 +148,7 @@ impl<'a> Ctx<'a> {
         if let Some(pair) = self.pool.lock().unwrap().pop() {
             return Ok(pair);
         }
-        Ok((Lane::new()?, Block::new(BLOCK)?))
+        Ok((Lane::new(&self.c.gauge)?, Block::new(BLOCK)?))
     }
     fn give(&self, pair: (Lane, Block)) {
         self.pool.lock().unwrap().push(pair);
@@ -509,7 +509,10 @@ impl Ctx<'_> {
         source.modified > target.saturating_add(slack)
     }
     fn start(&self, index: usize, item: &Item) -> io::Result<Start> {
-        let src = Direct::source(&item.src, self.moving())?;
+        let src = self
+            .c
+            .gauge
+            .ask(|| Direct::source(&item.src, self.moving()))?;
         let m = src.0.metadata()?;
         let size = m.len();
         // The scan may be older than the file.
@@ -874,8 +877,10 @@ fn copy_large(ctx: &Ctx, lanes: usize, index: usize, item: &Item) -> io::Result<
         c.measure(
             |t| &t.flush_ns,
             || {
-                ctx.commit.write_out(&out.0)?;
-                ctx.commit.settle(&out.0)
+                c.gauge.watch(|| {
+                    ctx.commit.write_out(&out.0)?;
+                    ctx.commit.settle(&out.0)
+                })
             },
         )?;
         #[cfg(test)]
@@ -1155,7 +1160,10 @@ fn copy_batch(
         }
     };
     let Some(last) = staged.last() else { return };
-    if let Err(e) = c.measure(|t| &t.flush_ns, || ctx.commit.settle(&last.out.0)) {
+    if let Err(e) = c.measure(
+        |t| &t.flush_ns,
+        || c.gauge.watch(|| ctx.commit.settle(&last.out.0)),
+    ) {
         return drop_all(staged, &e);
     }
     if ctx.verify() {
@@ -1199,7 +1207,7 @@ fn copy_batch(
     let Some((last, _)) = named.last() else {
         return;
     };
-    let settled = ctx.commit.settle(&last.out.0);
+    let settled = c.gauge.watch(|| ctx.commit.settle(&last.out.0));
     for (s, target) in named {
         let result = match &settled {
             Ok(()) => {
@@ -1234,7 +1242,7 @@ fn again(e: &io::Error) -> io::Error {
 /// Reads one file and gives its checksum.
 fn test_file(ctx: &Ctx, lanes: usize, item: &Item) -> io::Result<Outcome> {
     ctx.c.phase(&item.src, tr("Reading"));
-    let src = Direct::source(&item.src, false)?;
+    let src = ctx.c.gauge.ask(|| Direct::source(&item.src, false))?;
     let size = src.0.metadata()?.len();
     if let Some(proof) = &item.proof {
         if size != item.len {
@@ -1368,7 +1376,7 @@ pub(super) fn dispatch(ctx: &Ctx, items: &[(usize, Item)]) -> io::Result<()> {
                 return Ok(());
             }
             let mut desk = Desk {
-                lane: Lane::new()?,
+                lane: Lane::new(&c.gauge)?,
                 batch: Block::new(BATCH)?,
                 page: Block::new(BLOCK)?,
             };

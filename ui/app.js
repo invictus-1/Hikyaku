@@ -65,7 +65,9 @@ let sources = [],
   stats,
   timer,
   toastTimer;
-let start, last, previous, history, rate, ticks, pausedAt;
+let start, last, previous, history, rate, pausedAt;
+// For the time left: how much was done when, without the time in which a drive didn't answer.
+let course, moving, silent, filesBefore, filesRate;
 const clean = (p) =>
   String(p || "")
     .replace(/^\\\\\?\\UNC\\/, "\\\\")
@@ -487,7 +489,8 @@ function startJob(saved = null,automatic = false, audit = false, fromExplorer = 
     finished = paused = stopping = false;
     err = null;
     history = [];
-    previous = rate = ticks = 0;
+    previous = rate = moving = silent = filesBefore = filesRate = 0;
+    course = [[0, 0]];
     start = last = performance.now();
     by("home").hidden = by("again").hidden = by("retry").hidden = true;
     by("progress").hidden = by("pause").hidden = by("cancel").hidden = false;
@@ -501,6 +504,7 @@ function startJob(saved = null,automatic = false, audit = false, fromExplorer = 
     copiedLabel();
     by("line").setAttribute("d", "");
     by("area").setAttribute("d", "");
+    by("each").setAttribute("d", "");
     const command = audit ? "recheck" : "start";
     send(command, { job, resume, revision: saved?.revision, fromExplorer, manifest:list || null });
     poll();
@@ -766,42 +770,61 @@ function farewell(f) {
     f.kept && kind !== "keep" && f.why,
   );
 }
+/** A line of the graph, as high as its own highest point allows. */
+function curve(values) {
+  const peak = Math.max(1, ...values);
+  return "M" + values.map((v, i) => [(700 * i) / Math.max(12, values.length - 1), 84 - (80 * v) / peak]).join(" L");
+}
+/** What is left, at the speed of the last 40 seconds. Drives that freeze again and again freeze in what is left, too. */
+function timeLeft(left) {
+  const [then, before] = course[0], [now, done] = course.at(-1);
+  const pace = (done - before) / (now - then);
+  if (now - then < 1 || !(pace > 0)) return "";
+  const seconds = (Math.max(0, left) / pace) * (1 + silent / moving);
+  return seconds > 86400 ? t("More than a day left") : t("{time} left", { time: duration(seconds) });
+}
 function update(s) {
   const grown = !stats || stats.size !== s.size;
   stats = s;
   const now = performance.now(),
     dt = (now - last) / 1000,
     done = s.bytes + s.checked,
-    verify = reads(),
-    total = s.total * (verify ? 2 : 1);
+    verify = reads();
   const elapsed = ((paused ? pausedAt : now) - start) / 1000;
+  const ended = s.success + s.failed + s.skipped;
   if (paused) previous = done;
   if (!paused && !stopping && dt > 0.12) {
     const instant = (done - previous) / dt;
     previous = done;
     last = now;
-    rate = rate ? rate * 0.62 + instant * 0.38 : instant;
-    history.push(instant);
+    rate = s.silent ? 0 : rate ? rate * 0.62 + instant * 0.38 : instant;
+    // Small ones end many at a time, so this needs a longer look.
+    filesRate = filesRate * 0.9 + ((ended - filesBefore) / dt) * 0.1;
+    filesBefore = ended;
+    if (s.silent) silent += dt;
+    else {
+      moving += dt;
+      course.push([moving, s.work[0]]);
+      while (moving - course[0][0] > 40) course.shift();
+    }
+    history.push([instant, filesRate]);
     if (history.length > 90) history.shift();
-    const peak = Math.max(1, ...history);
-    const points = history.map((v, i) => [
-      (700 * i) / Math.max(12, history.length - 1),
-      84 - (80 * v) / peak,
-    ]);
-    if (points.length > 1) {
-      const path = "M" + points.join(" L");
+    if (history.length > 1) {
+      const path = curve(history.map((h) => h[0]));
       by("line").setAttribute("d", path);
       by("area").setAttribute("d", path + " V85 H0 Z");
+      by("each").setAttribute("d", filesRate >= 1 || s.count > 9 ? curve(history.map((h) => h[1])) : "");
     }
   }
-  const percent = finished && !err ? 100 : total ? Math.min(99.9, (done * 100) / total) : 0;
+  const waiting = s.silent && !finished && !paused && !stopping;
+  const percent = finished && !err ? 100 : s.work[1] ? Math.min(99.9, (s.work[0] * 100) / s.work[1]) : 0;
   text("percent", number(percent / 100, 1, "percent"));
   by("bar").style.width = percent + "%";
   fly(Math.max(1, percent));
   by("bar").parentElement.setAttribute("aria-valuenow",percent.toFixed(1));
   text(
     "speed",
-    finished ? speed(s.bytes / Math.max(0.001, elapsed)) : stopping ? "—" : paused ? t("Paused") : speed(rate),
+    finished ? speed(s.bytes / Math.max(0.001, elapsed)) : stopping ? "—" : paused ? t("Paused") : waiting ? "—" : speed(rate),
   );
   text("amount", size(s.bytes) + " / " + size(s.total));
   text("verified", verify ? size(s.checked) : "—");
@@ -810,9 +833,11 @@ function update(s) {
     "eta",
     finished
       ? t("in {time} s", { time: number(elapsed, 2) })
-      : rate > 0 && !paused && !stopping
-        ? t("{time} left", { time: duration(Math.max(0, total - done) / rate) })
-        : "",
+      : paused || stopping
+        ? ""
+        : waiting
+          ? t("Waiting for the drive")
+          : timeLeft(s.work[1] - s.work[0]),
   );
   const title = finished
     ? err === "Stopped"
@@ -836,7 +861,13 @@ function update(s) {
     "phase",
     finished
       ? (err === "Stopped" ? t("Stopped") : err) || [t("{n} successful", { n: s.success }), t("{n} skipped", { n: s.skipped }), t("{n} failed", { n: s.failed })].join("   ·   ")
-      : s.phase[1] || t("Preparing"),
+      : waiting
+        ? t("The drive isn’t answering. Hikyaku waits, then goes on.")
+        : s.eased
+          ? t("Fewer files at once, because the drive stalled")
+          : filesRate >= 10 && !paused && !stopping
+            ? t("Many small files · {n} per second", { n: number(filesRate) })
+            : s.phase[1] || t("Preparing"),
   );
   by("phase").classList.toggle("bad", !!err || !!s.failed);
   by("phase").title = by("phase").textContent;

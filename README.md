@@ -28,6 +28,8 @@ The PC loses power, the USB stick is pulled out, the drive is full: files that a
 
 Every kind of drive gets its own way of working: many files at once on an SSD, one after the other on a hard disk. [How it compares with TeraCopy, Explorer and robocopy](docs/benchmark.md), checks included.
 
+A drive that freezes when too much comes at once, as some USB cases do, gets fewer files at a time until it answers well again. The window says so, and it says when it is only waiting for the drive.
+
 ## More
 
 - **57 checksums**, BLAKE3 unless you choose another one. BLAKE3 or SHA-256 suit nearly everybody. Old ones such as MD5 are there to compare with old lists.

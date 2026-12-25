@@ -68,17 +68,17 @@ impl Drop for Block {
 }
 
 /// One thread's place in line at the drive.
-pub(super) struct Lane(HANDLE);
+pub(super) struct Lane(HANDLE, Arc<Gauge>);
 // SAFETY: an event handle can be used from any thread.
 unsafe impl Send for Lane {}
 impl Lane {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(gauge: &Arc<Gauge>) -> io::Result<Self> {
         // SAFETY: plain creation of an unnamed manual-reset event.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if event.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(event))
+        Ok(Self(event, gauge.clone()))
     }
 }
 impl Drop for Lane {
@@ -207,13 +207,15 @@ impl Direct {
         assert!(whole <= buf.len() && offset.is_multiple_of(UNIT as u64));
         let mut have = 0;
         while have < len {
-            let n = self.transfer(
-                lane,
-                false,
-                buf[have..].as_mut_ptr(),
-                whole - have,
-                offset + have as u64,
-            )?;
+            let n = lane.1.ask(|| {
+                self.transfer(
+                    lane,
+                    false,
+                    buf[have..].as_mut_ptr(),
+                    whole - have,
+                    offset + have as u64,
+                )
+            })?;
             have += n;
             if have < len && (n == 0 || !have.is_multiple_of(UNIT)) {
                 return Err(issue(
@@ -231,13 +233,15 @@ impl Direct {
         buf[len..whole].fill(0);
         let mut done = 0;
         while done < whole {
-            let n = self.transfer(
-                lane,
-                true,
-                buf[done..].as_mut_ptr(),
-                whole - done,
-                offset + done as u64,
-            )?;
+            let n = lane.1.ask(|| {
+                self.transfer(
+                    lane,
+                    true,
+                    buf[done..].as_mut_ptr(),
+                    whole - done,
+                    offset + done as u64,
+                )
+            })?;
             if n == 0 || !n.is_multiple_of(UNIT) {
                 return Err(issue("The drive stopped taking data"));
             }

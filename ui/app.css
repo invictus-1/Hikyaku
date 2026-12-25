@@ -577,6 +577,19 @@ code {
   color: var(--muted);
   font-size: 12px;
 }
+/* What the two lines of the graph mean. */
+.metrics div:first-child::before,
+.metrics div:last-child::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 2px solid var(--accent);
+}
+.metrics div:last-child::before {
+  border-top-style: dotted;
+}
 .metrics b {
   display: block;
   color: var(--ink);

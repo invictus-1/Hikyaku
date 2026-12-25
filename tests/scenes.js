@@ -3,7 +3,7 @@
 function scenes(said) {
   const by = (w, id) => w.document.getElementById(id);
   const files = ["D:\\Fotos\\Sommer 2026\\IMG_0001.jpg", "D:\\Fotos\\Sommer 2026\\IMG_0002.jpg"];
-  const stats = { phase: [files[0], said("Copying")], bytes: 3.1e9, total: 7.4e9, checked: 1.2e9, count: 1234, success: 611, skipped: 2, failed: 1, workers: 4, size: 3, reused: 0 };
+  const stats = { phase: [files[0], said("Copying")], bytes: 3.1e9, total: 7.4e9, checked: 1.2e9, count: 1234, success: 611, skipped: 2, failed: 1, workers: 4, size: 3, reused: 0, work: [4.3e9, 14.8e9], silent: false, eased: false };
   const job = { sources: files, destination: "E:\\Sicherung", algorithm: "BLAKE3", workers: 0, conflict: "newer", mode: "copy" };
   const open = (w) => {
     w.receive({ init: ["BLAKE3", "SHA-256", "SHA-512", "MD5", "CRC32"], theme: w.look || "pine", add: [] });
@@ -45,6 +45,9 @@ function scenes(said) {
     test: (w) => { chosen(w, "test"); w.receive({ manifest: "D:\\Fotos\\checksums.sha256" }); },
     selection: (w) => { chosen(w); by(w, "list").click(); },
     running: (w) => start(w),
+    stalled: (w) => { start(w); w.receive({ stats: { ...stats, silent: true } }); },
+    eased: (w) => { start(w); w.receive({ stats: { ...stats, eased: true } }); },
+    small: (w) => { start(w); let now = 1e6; w.performance.now = () => now; for (let n = 0; n < 60; n++) { now += 200; w.receive({ stats: { ...stats, bytes: 3.1e9 + (n < 30 ? n * 1e8 : 3e9 + n * 1e5), success: 611 + Math.max(0, n - 30) * 400, count: 191234 } }); } },
     paused: (w) => { start(w); by(w, "pause").click(); w.receive({ stats }); },
     stop: (w) => { start(w); by(w, "cancel").click(); },
     failed: (w) => { start(w); w.receive({ done: true }); w.receive({ stats: { ...stats, reused: 4e8, problem: "IMG_0001.jpg: " + said("The drive is full") } }); },

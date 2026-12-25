@@ -42,6 +42,8 @@ enum Msg {
 }
 /// Rows sent to the page at once.
 const PAGE: usize = 200;
+/// So long without any answer, and the page says that the drive keeps it waiting.
+const SILENT: std::time::Duration = std::time::Duration::from_secs(4);
 /// Files listed in the question about existing ones. The rest is only counted.
 const LISTED: usize = 500;
 
@@ -580,13 +582,9 @@ impl App {
         let phase = c.current.lock().unwrap().clone();
         let load = |n: &std::sync::atomic::AtomicU64| n.load(Relaxed);
         let (total, bytes, checked) = (load(&c.total), load(&c.bytes), load(&c.checked));
+        let (work, whole) = c.progress(v["verify"] == true);
         if self.running {
-            let whole = if v["verify"] == true {
-                total * 2
-            } else {
-                total
-            };
-            let done = ((bytes + checked) * 100).checked_div(whole).unwrap_or(0);
+            let done = (work * 100).checked_div(whole).unwrap_or(0);
             self.taskbar(
                 match (v["paused"] == true, c.failed.load(Relaxed) > 0) {
                     (true, _) => ProgressState::Paused,
@@ -607,7 +605,8 @@ impl App {
             "reused":load(&c.reused),"checked":checked,"workers":c.workers.load(Relaxed),
             "success":c.complete.load(Relaxed),"failed":c.failed.load(Relaxed),
             "skipped":c.skipped.load(Relaxed),"size":log.len(),"problem":problem,
-            "farewell":*c.farewell.lock().unwrap(),
+            "farewell":*c.farewell.lock().unwrap(),"work":[work, whole],
+            "silent":c.gauge.silence() >= SILENT,"eased":c.gauge.eased().is_some(),
         }});
         drop(log);
         self.show(data);

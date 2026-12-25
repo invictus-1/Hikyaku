@@ -1,6 +1,7 @@
 //! One transfer from the command line, for measuring and for tests in a test PC.
 //! trial resume <records folder>: goes on with the newest open one. Ends with 3 if there is none.
 //! trial explorer <source> <destination folder>: the same with Windows' own copying.
+//! With HIKYAKU_PACE set it also says every half second what moved in it: bytes copied, read back, and files finished.
 //! trial <copy|move|test> <source> <destination folder> [algorithm] [workers] [skip|both|newer] [bin|delete|keep] [records folder]
 use hikyaku::transfer::*;
 use std::{path::Path, sync::atomic::Ordering::Relaxed, time::Instant};
@@ -17,6 +18,27 @@ fn explorer(source: &str, dest: &str) -> ! {
         serde_json::json!({ "seconds": start.elapsed().as_secs_f64(), "result": result })
     );
     std::process::exit(i32::from(result != 0));
+}
+fn pace(c: &Control, start: Instant, over: &std::sync::atomic::AtomicBool) {
+    let now = || {
+        let files = c.complete.load(Relaxed) + c.failed.load(Relaxed) + c.skipped.load(Relaxed);
+        [c.bytes.load(Relaxed), c.checked.load(Relaxed), files as u64]
+    };
+    let mut before = now();
+    while !over.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let new = now();
+        let moved: [u64; 3] = std::array::from_fn(|i| new[i].saturating_sub(before[i]));
+        println!(
+            "{:6.1} s  copied {:7} MB  read back {:7} MB  files {:6}  {}",
+            start.elapsed().as_secs_f64(),
+            moved[0] / 1_000_000,
+            moved[1] / 1_000_000,
+            moved[2],
+            c.current.lock().unwrap().1
+        );
+        before = new;
+    }
 }
 fn main() {
     let a = std::env::args().collect::<Vec<_>>();
@@ -56,10 +78,18 @@ fn main() {
     };
     let c = Control::profiled();
     let start = Instant::now();
-    let result = match a.get(8) {
-        Some(dir) => run_saved(&job, &c, Path::new(dir)),
-        None => run(&job, &c),
-    };
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let result = std::thread::scope(|s| {
+        if std::env::var_os("HIKYAKU_PACE").is_some() {
+            s.spawn(|| pace(&c, start, &over));
+        }
+        let result = match a.get(8) {
+            Some(dir) => run_saved(&job, &c, Path::new(dir)),
+            None => run(&job, &c),
+        };
+        over.store(true, Relaxed);
+        result
+    });
     let seconds = start.elapsed().as_secs_f64();
     let bytes = c.bytes.load(Relaxed);
     let refused = result.is_err();

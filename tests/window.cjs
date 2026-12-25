@@ -32,7 +32,7 @@ const fixture={paste:["D:\\input\\test.txt"],dest:"D:\\out"};
   w.receive({...fixture,cut:false,auto:true});
   w.receive({accepted:true,policy:"ask"});
   const stats={phase:["example","Copying"],bytes:10,total:100,checked:0,
-    count:1,success:0,skipped:0,failed:0,workers:1,size:0,reused:0};
+    count:1,success:0,skipped:0,failed:0,workers:1,size:0,reused:0,work:[10,200]};
   now=1000;
   by("pause").click();
   assert.deepEqual(messages.at(-1),{cmd:"pause",on:true});
@@ -58,6 +58,47 @@ const fixture={paste:["D:\\input\\test.txt"],dest:"D:\\out"};
   assert.equal(by("headline").textContent,"Transfer stopped");
   assert.equal(by("eta").textContent,"in 2.00 s");
   assert.notEqual(by("percent").textContent,"100.0%");
+  w.close();
+}
+{
+  // What is left of the time, and what moves: from a quick start over a drive that freezes to many small files.
+  const {w,by}=launch();
+  let now=0;
+  w.performance.now=()=>now;
+  w.receive({add:fixture.paste,dest:fixture.dest});
+  by("go").click();
+  const GiB=2**30, whole=200*GiB;
+  let done=0, files=0;
+  const tick=(more,fewer={})=>{
+    now+=200; done+=more;
+    w.receive({generation:1,stats:{phase:["D:\\a","Copying"],bytes:done/2,checked:done/2,total:100*GiB,count:20000,success:files,
+      skipped:0,failed:0,size:0,reused:0,work:[done+files*2**21,whole],silent:false,eased:false,...fewer}});
+  };
+  const eta=()=>by("eta").textContent;
+  for(let i=0;i<50;i++) tick(GiB/5);
+  assert.equal(eta(),"3m 10s left");
+  // Nothing moves: no time at all, whatever the numbers say, and no old speed.
+  tick(0);
+  assert.match(eta(),/^3m \d+s left$/);
+  for(let i=0;i<100;i++) tick(0,{silent:true});
+  assert.equal(eta(),"Waiting for the drive");
+  assert.equal(by("speed").textContent,"—");
+  assert.match(by("phase").textContent,/isn’t answering\. Hikyaku waits/);
+  // It answers again. Its silence counts: 20 of 30 seconds were nothing.
+  tick(GiB/5,{eased:true});
+  assert.match(eta(),/^9m \d+s left$/);
+  assert.match(by("phase").textContent,/Fewer files at once/);
+  assert.notEqual(by("speed").textContent,"—");
+  // Hardly any bytes, but 2,000 files a second, and the graph shows them.
+  for(let i=0;i<50;i++){files+=400;tick(1000);}
+  assert.match(by("phase").textContent,/^Many small files · [\d,]+ per second$/);
+  const height=id=>Number(by(id).getAttribute("d").split(",").at(-1));
+  assert(height("line")>83 && height("each")<10,"bytes at the bottom, files at the top");
+  // As good as nothing isn't millions of hours.
+  for(let i=0;i<400;i++) tick(10);
+  assert.equal(eta(),"More than a day left");
+  for(let i=0;i<400;i++) tick(0);
+  assert.equal(eta(),"");
   w.close();
 }
 for (const cut of [false,true]) {
@@ -274,7 +315,7 @@ for (const cut of [false,true]) {
   by("go").click();
   w.receive({done:true,clean:false});
   w.receive({generation:1,stats:{phase:["",""],bytes:9,total:10,checked:9,count:3,success:1,skipped:1,failed:1,
-    size:3,reused:0,problem:"b.txt: Another program has it open",farewell:null}});
+    size:3,reused:0,work:[18,20],problem:"b.txt: Another program has it open",farewell:null}});
   assert.equal(by("percent").textContent,"100.0%");
   assert.equal(by("headline").textContent,"Needs attention");
   assert.match(by("path").textContent,/b\.txt/);

@@ -13,7 +13,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Condvar, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{
             AtomicU8, AtomicU64, AtomicUsize,
             Ordering::{Acquire, Relaxed, Release},
@@ -27,6 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::*;
 mod disk;
 #[path = "engine.rs"]
 mod engine;
+#[path = "gauge.rs"]
+mod gauge;
 #[path = "journal.rs"]
 mod journal;
 #[path = "manifest.rs"]
@@ -40,6 +42,7 @@ mod paths;
 mod tests;
 use disk::{Basic, Version, Volume, fold, remove, round_up};
 use engine::{Ctx, dispatch};
+pub use gauge::Gauge;
 use journal::{Done, Head, Journal, Line, Proof};
 pub use journal::{
     HistoryPage, Pending, RecoveryAction, forget, history, history_page, pending, recheck, resume,
@@ -138,6 +141,8 @@ pub struct Control {
     pub current: Mutex<(String, String)>,
     pub log: Mutex<Vec<Entry>>,
     pub farewell: Mutex<Option<Farewell>>,
+    /// How the drives answer.
+    pub gauge: Arc<Gauge>,
 }
 fn issue(text: &'static str) -> io::Error {
     told(tr(text))
@@ -194,6 +199,9 @@ impl Control {
         }
         self.state.store(next, Release);
         drop(guard);
+        if next == STOPPED {
+            self.gauge.stop();
+        }
         if next != PAUSED {
             self.wake.notify_all();
         }
@@ -221,6 +229,20 @@ impl Control {
             Some(reason) => Err(told(reason.clone())),
             None => self.checkpoint(),
         }
+    }
+    /// How much of the work is done, and how much there is in all. Every file
+    /// counts more than its bytes: it has to be opened, named and closed, and for
+    /// a small one that is nearly all of its time.
+    pub fn progress(&self, verify: bool) -> (u64, u64) {
+        const EACH: u64 = 1 << 20;
+        let passes = if verify { 2 } else { 1 };
+        let files = [&self.complete, &self.failed, &self.skipped]
+            .iter()
+            .map(|n| n.load(Relaxed) as u64)
+            .sum::<u64>();
+        let bytes = self.bytes.load(Relaxed) + if verify { self.checked.load(Relaxed) } else { 0 };
+        let whole = (self.total.load(Relaxed) + self.count.load(Relaxed) as u64 * EACH) * passes;
+        ((bytes + files * EACH * passes).min(whole), whole)
     }
     fn phase(&self, p: &Path, phase: &str) {
         *self.current.lock().unwrap() = (shown(p), phase.into());
@@ -263,7 +285,7 @@ impl Control {
         }
         let size = out.0.metadata()?.len();
         let len = size.min(4096) as usize;
-        let lane = disk::Lane::new()?;
+        let lane = disk::Lane::new(&Default::default())?;
         let mut page = disk::Block::new(4096)?;
         out.read(&lane, &mut page, 0, len)?;
         page[len / 2] ^= 1;

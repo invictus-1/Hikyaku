@@ -116,6 +116,85 @@ const SIZES: [usize; 12] = [
 ];
 use super::engine::BLOCK;
 
+/// A drive that freezes when more than `bears` requests come together.
+fn frail(bears: usize, freeze: Duration) -> (Control, Arc<[AtomicUsize; 2]>) {
+    let seen = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let mut gauge = Gauge::with(freeze / 2, freeze / 4);
+    let count = seen.clone();
+    gauge.made_up = Some(Box::new(move |asked| {
+        count[0].fetch_add(1, Relaxed);
+        if asked > bears {
+            count[1].fetch_add(1, Relaxed);
+            thread::sleep(freeze);
+        }
+    }));
+    let c = Control {
+        gauge: Arc::new(gauge),
+        ..Control::default()
+    };
+    (c, seen)
+}
+#[test]
+fn a_drive_that_freezes_is_asked_for_less_and_everything_arrives() {
+    let p = place("frail");
+    let small = (0..400).map(|i| (format!("s{i}"), data(500 + i * 7, i as u64)));
+    let large = (0..3).map(|i| (format!("l{i}"), data(9 * BLOCK + i, 900 + i as u64)));
+    let files = small.chain(large).collect::<Vec<_>>();
+    for (name, bytes) in &files {
+        p.file(name, bytes);
+    }
+    let (c, seen) = frail(3, Duration::from_millis(600));
+    let mut job = p.job(Conflict::Skip);
+    job.workers = 16;
+    run_saved(&job, &c, &p.jobs).unwrap();
+    clean(&c);
+    for (name, bytes) in &files {
+        assert!(fs::read(p.out(name)).unwrap() == *bytes, "{name}");
+    }
+    p.no_leftovers();
+    let (all, frozen) = (seen[0].load(Relaxed), seen[1].load(Relaxed));
+    // Always 16 at once would freeze it nearly every time.
+    assert!(frozen > 0 && frozen * 5 < all, "{frozen} of {all}");
+}
+#[test]
+fn a_stop_doesnt_wait_for_everyones_turn_at_a_frozen_drive() {
+    let p = place("frozen");
+    for i in 0..64 {
+        p.file(&format!("s{i}"), &data(5000, i));
+    }
+    let (c, _) = frail(0, Duration::from_millis(400));
+    let mut job = p.job(Conflict::Skip);
+    job.workers = 16;
+    let start = Instant::now();
+    thread::scope(|s| {
+        s.spawn(|| {
+            thread::sleep(Duration::from_secs(2));
+            assert!(c.gauge.eased().is_some());
+            c.stop();
+        });
+        assert!(run_saved(&job, &c, &p.jobs).is_err());
+    });
+    // One after the other, all of them would take minutes.
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+    assert_eq!(c.failed.load(Relaxed), 0);
+    p.no_leftovers();
+}
+#[test]
+fn small_files_count_for_more_than_their_bytes() {
+    let c = Control::default();
+    c.total.store(100 << 20, Relaxed);
+    c.count.store(301, Relaxed);
+    c.bytes.store(100 << 20, Relaxed);
+    c.checked.store(100 << 20, Relaxed);
+    c.complete.store(1, Relaxed);
+    // One large file is through, the 300 empty ones are still to come.
+    let (done, whole) = c.progress(true);
+    assert_eq!((done * 100 / whole, whole), (25, (100 + 301) << 21));
+    c.failed.store(300, Relaxed);
+    assert_eq!(c.progress(true), (whole, whole));
+    assert_eq!(Control::default().progress(true), (0, 0));
+}
+
 #[test]
 fn every_size_arrives_with_the_checksum_of_its_content() {
     for alg in ["BLAKE3", "SHA-256", "MD5", "Off"] {
