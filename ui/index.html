@@ -29,9 +29,13 @@
 <option value="en" lang="en" translate="no">English</option><option value="de" lang="de" translate="no">Deutsch</option><option value="es" lang="es" translate="no">Español</option><option value="ru" lang="ru" translate="no">Русский</option><option value="zh" lang="zh" translate="no">中文</option><option value="ja" lang="ja" translate="no">日本語</option><option value="ko" lang="ko" translate="no">한국어</option></select></label></div><h3>Appearance</h3>
 <div id="themes"><button data-theme="pine" autofocus><span>Pine</span></button><button data-theme="dusk"><span>Dusk</span></button><button data-theme="snow"><span>Snow</span></button><button data-theme="sakura"><span>Sakura</span></button><button data-theme="umi"><span>Umi</span></button><button data-theme="momiji"><span>Momiji</span></button><button data-theme="sumi"><span>Sumi</span></button></div>
 <h3><label for="workers">Speed</label></h3><select id="workers"><option value="0">Automatic · fits each drive</option><option value="2">Gentle · leaves room for other programs</option><option value="48">Many at once · for quick network drives</option></select>
-<h3><label for="shell">Explorer Ctrl + V</label></h3>
+<div id="whenInstalled" hidden><h3><label for="inExplorer">Pasting in Explorer</label></h3>
+<select id="inExplorer" aria-describedby="inHelp"><option value="windows">Windows, as always</option><option value="ask">Ask each time: Windows or Hikyaku</option><option value="hikyaku">Always Hikyaku</option></select>
+<label class="check"><input type="checkbox" id="inMenu">Also in the right-click menu (“Show more options”)</label>
+<p id="inHelp">The question comes when you paste files, even while Hikyaku is closed. Dragging, the desktop and network places stay with Windows.</p></div>
+<div id="whenPortable"><h3><label for="shell">Explorer Ctrl + V</label></h3>
 <select id="shell" aria-describedby="shellHelp"><option value="off">Off · Use Windows</option><option value="ask">Ask each time</option><option value="auto">Automatically copy and move with Hikyaku</option></select>
-<p id="shellHelp">Applies to supported folders while Hikyaku is open or minimized. Resets on exit.</p>
+<p id="shellHelp">Applies to supported folders while Hikyaku is open or minimized. Resets on exit.</p></div>
 <div class="end"><button id="updatesOpen">Check for updates</button><button id="licencesOpen">Licences</button><div class="spacer"></div><button class="primary" onclick="by('settings').close()">Done</button></div></dialog>
 <dialog id="licences" aria-labelledby="licencesTitle"><h2 id="licencesTitle">Licences</h2>
 <p>Hikyaku is free software under the GNU General Public License, version 3. It comes without any warranty. Its additional terms ask you to keep the credits and not to pass it off as your own. The source and the full texts are at github.com/invictus-1/Hikyaku. These are the parts of others it is built with.</p>

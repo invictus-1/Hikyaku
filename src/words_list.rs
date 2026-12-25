@@ -121,7 +121,7 @@ fn used() -> BTreeMap<String, Use> {
         .map(|e| format!("src/{}", e.unwrap().file_name().to_str().unwrap()))
         .filter(|p| !p.contains("words") && !p.contains("_tests"))
         .collect::<Vec<_>>();
-    sources.extend(["ui/app.js".into(), "setup/setup.js".into()]);
+    sources.extend(["explorer/shared.rs".into(), "ui/app.js".into(), "setup/setup.js".into()]);
     for path in sources {
         let whole = read(&path);
         let (code, names) = if path.ends_with(".rs") {

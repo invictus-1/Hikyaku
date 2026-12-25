@@ -199,6 +199,17 @@ pub fn clipboard() -> Option<Paste> {
         Some(Paste::selection(files, flags, seq))
     }
 }
+/// The cut files are being moved now. Pasted once more, they would be asked for a second time.
+pub fn forget_cut(files: &[PathBuf]) {
+    if clipboard().is_some_and(|p| p.cut && p.files == files) {
+        unsafe {
+            if OpenClipboard(null_mut()) != 0 {
+                EmptyClipboard();
+                CloseClipboard();
+            }
+        }
+    }
+}
 unsafe fn drop_paths(h: *mut std::ffi::c_void) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
     for i in 0..unsafe { DragQueryFileW(h, u32::MAX, null_mut(), 0) } {

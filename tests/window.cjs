@@ -23,6 +23,43 @@ function launch() {
   assert.equal(by("shell").value,"off");
   return {w,by,messages};
 }
+{
+  // The installed Hikyaku asks in Explorer. One that isn't installed only knows Ctrl + V while it is open.
+  const {w,by,messages}=launch();
+  assert.ok(by("whenInstalled").hidden&&!by("whenPortable").hidden);
+  w.receive({explorer:{way:"windows",menu:false}});
+  assert.ok(!by("whenInstalled").hidden&&by("whenPortable").hidden);
+  assert.equal(by("inExplorer").value,"windows");
+  by("inExplorer").value="ask";by("inExplorer").onchange();
+  assert.deepEqual(messages.at(-1),{cmd:"explorer in",way:"ask",menu:false});
+  by("inMenu").checked=true;by("inMenu").onchange();
+  assert.deepEqual(messages.at(-1),{cmd:"explorer in",way:"ask",menu:true});
+  // It couldn't be done: the switch goes back.
+  w.receive({explorer:{way:"windows",menu:false}});
+  assert.ok(by("inExplorer").value==="windows"&&!by("inMenu").checked);
+  w.close();
+}
+{
+  // Pasted in Explorer: it starts at once, with a check, whatever was chosen in the window before.
+  const files=["D:\\in\\a.txt","D:\\in\\b"];
+  for(const [what,mode] of [["copy","copy"],["move","move"]]){
+    const {w,by,messages}=launch();
+    w.receive({init:["BLAKE3","SHA-256"],add:[],explorer:{way:"ask",menu:true},settings:true,
+      choices:{algorithm:"SHA-256",conflict:"replace",originals:"delete"},request:{what,files,dest:"E:\\to"}});
+    const started=messages.filter(m=>m.cmd==="start");
+    assert.equal(started.length,1);
+    const j=started[0].job;
+    assert.deepEqual([j.sources,j.destination,j.mode,j.algorithm,j.conflict,j.originals],[files,"E:\\to",mode,"BLAKE3","ask","bin"]);
+    assert.ok(!by("settings").open);
+    w.close();
+  }
+  // "Copy with Hikyaku to…": the folder is asked for, nothing starts.
+  const {w,messages}=launch();
+  w.receive({init:["BLAKE3"],add:[],request:{what:"move to",files,dest:""}});
+  assert.ok(!messages.some(m=>m.cmd==="start"));
+  assert.deepEqual(messages.at(-1),{cmd:"pick",kind:"destination"});
+  w.close();
+}
 const fixture={paste:["D:\\input\\test.txt"],dest:"D:\\out"};
 {
   const {w,by,messages}=launch();

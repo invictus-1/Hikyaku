@@ -11,7 +11,8 @@ Please report anything that could harm somebody's files or PC privately through 
 - **The window can't reach the internet.** Its page is built in, may not open other pages and has no access to the network. Names of files are shown as text, never as part of the page.
 - **One question to GitHub a day** at most, for the newest version number over HTTPS. You can switch it off. Hikyaku never downloads or starts an update.
 - **Only Windows' own libraries are loaded**, and only from Windows' folder. A file that lies beside Hikyaku in your downloads is never run.
-- **Installing copies one file**, reads it back and starts it once to see that it works. Nothing is packed inside, unpacked or fetched.
+- **Explorer stays as it is until you say so.** Only if you switch on "Hikyaku in Explorer", one small file is written beside Hikyaku.exe, and Windows is told about it for your account alone. It only looks at files you paste or right-click, never at the keyboard, asks, and starts Hikyaku. It changes no files itself. Whenever something is unclear, Windows copies as always. Switching it off, or removing Hikyaku, takes the file and all its entries away. Its source is in `explorer/`.
+- **Installing copies one file**, reads it back and starts it once to see that it works. Nothing is fetched.
 
 ## What doesn't
 

@@ -1,9 +1,11 @@
 //! Installs and removes Hikyaku, only for this Windows account and without an
 //! administrator. Setup is Hikyaku's own file: called "Hikyaku-Setup…" it opens
-//! this window, and installing copies that same file. Nothing is packed inside
-//! it, unpacked or downloaded.
+//! this window, and installing copies that same file. Nothing is downloaded. The
+//! only thing it carries inside is the small part for Explorer (`explorer.rs`),
+//! which is written only for a person who ticks its box.
 //!
 //! `--silent` works without a window and says how it went with its exit code.
+use crate::explorer;
 use hikyaku::{
     transfer::{history, pending},
     words::{self, key, sentences, tr},
@@ -83,12 +85,20 @@ struct Place {
     /// Both under HKEY_CURRENT_USER.
     listed: String,
     settings: String,
+    explorer: explorer::Place,
+}
+/// The program's own place, if what runs here is the installed one.
+pub fn installed_here() -> Option<PathBuf> {
+    let (exe, me) = (Place::get()?.exe(), std::env::current_exe().ok()?);
+    let same = |p: &Path| p.to_string_lossy().to_lowercase();
+    (same(&exe) == same(&me)).then_some(exe)
 }
 impl Place {
     fn get() -> Option<Self> {
         let folder = |id| known_folder(id).filter(|p| p.is_absolute());
         let local = folder(&FOLDERID_LocalAppData)?;
         Some(Self {
+            explorer: explorer::Place::new(local.join(r"Programs\Hikyaku").join(EXE)),
             program: local.join(r"Programs\Hikyaku"),
             home: local.join("Hikyaku"),
             start_menu: folder(&FOLDERID_Programs)?.join("Hikyaku.lnk"),
@@ -121,6 +131,7 @@ impl Place {
             &self.fresh(),
             &self.home,
             &self.jobs(),
+            &self.explorer.part(),
         ]
         .into_iter()
         .chain(links.into_iter().flatten())
@@ -307,12 +318,15 @@ struct Installed {
     was_open: bool,
     /// Shortcuts and the entry in Windows' list are there.
     whole: bool,
+    /// What was wanted in Explorer is done.
+    explorer: bool,
 }
-/// `desktop`: None leaves the shortcut there as it is.
+/// `desktop` and `in_explorer`: None leaves the shortcut, and Explorer, as they are.
 fn install(
     place: &Place,
     me: &Path,
     desktop: Option<bool>,
+    in_explorer: Option<bool>,
     at: &dyn Fn(f64),
 ) -> Result<Installed, Stop> {
     if !place.plain() {
@@ -362,8 +376,19 @@ fn install(
             unlink(place, link_at);
         }
     }
+    let on = place.explorer.now() != explorer::Choice::off();
+    let done = match in_explorer {
+        Some(false) => place.explorer.off(),
+        Some(true) if !on => place.explorer.set(&explorer::Choice::new("ask", true)),
+        // The part itself can be a newer one.
+        _ => place.explorer.refresh(),
+    };
     at(1.0);
-    Ok(Installed { was_open, whole })
+    Ok(Installed {
+        was_open,
+        whole,
+        explorer: done.is_ok(),
+    })
 }
 fn link(place: &Place, at: &Path) -> bool {
     if let Some(folder) = at.parent() {
@@ -426,6 +451,12 @@ fn remove(place: &Place, everything: bool, at: &dyn Fn(f64)) -> Result<Option<Pa
     if let Some(desktop) = &place.desktop {
         unlink(place, desktop);
     }
+    // First out of Explorer: it must not ask for a program that is gone.
+    place
+        .explorer
+        .off()
+        .map_err(other(key("Hikyaku couldn’t be taken out of Explorer.")))?;
+    explorer::forget_requests(&place.home);
     at(0.5);
     step_aside(place).map_err(other(key("Hikyaku’s program couldn’t be removed.")))?;
     let _ = gone(&place.fresh());
@@ -547,7 +578,7 @@ pub fn run(mode: Mode, silent: bool) -> i32 {
     }
     if silent {
         let done = match mode {
-            Mode::Install => install(&place, &me, None, &|_| ()).map(|done| {
+            Mode::Install => install(&place, &me, None, None, &|_| ()).map(|done| {
                 if done.was_open {
                     let _ = open(&place);
                 }
@@ -596,6 +627,7 @@ fn about(place: &Place, mode: Mode) -> Value {
         "removing": mode == Mode::Remove, "version": VERSION,
         "fresh": installed.is_none(), "installed": installed.filter(|v| !v.is_empty()),
         "desktop": place.desktop.as_ref().is_some_and(|d| d.is_file()),
+        "explorer": place.explorer.now() != explorer::Choice::off(),
         "theme": theme.unwrap_or_default(), "used": used,
         "unfinished": pending(&place.jobs()).map_or(0, |p| p.len()),
     }})
@@ -603,14 +635,20 @@ fn about(place: &Place, mode: Mode) -> Value {
 /// The work, away from the window. Returns what the page shows at the end.
 fn work(mode: Mode, place: &Place, me: &Path, choice: &Value, at: &dyn Fn(f64)) -> Value {
     let done = match mode {
-        Mode::Install => install(place, me, choice["desktop"].as_bool(), at).map(|done| {
+        Mode::Install => install(place, me, choice["desktop"].as_bool(), choice["explorer"].as_bool(), at).map(|done| {
             if let Some(theme) = choice["theme"].as_str().filter(|t| t.len() < 20)
                 && let Ok((key, _)) =
                     RegKey::predef(HKEY_CURRENT_USER).create_subkey(&place.settings)
             {
                 let _ = key.set_value("Theme", &theme);
             }
-            let warn = (!done.whole).then_some(tr("Hikyaku is installed, but Windows refused a shortcut or its entry in the list of apps."));
+            let warn = if !done.whole {
+                Some(tr("Hikyaku is installed, but Windows refused a shortcut or its entry in the list of apps."))
+            } else if !done.explorer {
+                Some(tr("Hikyaku is installed, but it couldn’t be added to Explorer. You can try it again in the settings."))
+            } else {
+                None
+            };
             json!({"done":true,"warn":warn})
         }),
         Mode::Remove => remove(place, choice["everything"] == true, at)
@@ -769,6 +807,12 @@ mod tests {
             desktop: Some(base.join(r"desk\Hikyaku.lnk")),
             listed: format!(r"{corner}\Listed"),
             settings: format!(r"{corner}\Settings"),
+            explorer: explorer::Place {
+                exe: base.join(r"Programs\Hikyaku\Hikyaku.exe"),
+                classes: format!(r"{corner}\Classes"),
+                key: format!(r"{corner}\Settings\Explorer"),
+                noted: format!(r"{corner}\Cached"),
+            },
         };
         (base, place)
     }
@@ -819,8 +863,9 @@ mod tests {
         let (base, place) = made_up("whole");
         let me = harmless();
         let seen = std::cell::RefCell::new(vec![]);
-        let done = install(&place, &me, Some(true), &|x| seen.borrow_mut().push(x)).unwrap();
-        assert!(done.whole && !done.was_open);
+        let done = install(&place, &me, Some(true), Some(true), &|x| seen.borrow_mut().push(x)).unwrap();
+        assert!(done.whole && done.explorer && !done.was_open);
+        assert_eq!(place.explorer.now(), explorer::Choice::new("ask", true));
         assert!(seen.borrow().is_sorted() && seen.borrow().last() == Some(&1.0));
         assert_eq!(fs::read(place.exe()).unwrap(), fs::read(&me).unwrap());
         assert!(!place.fresh().exists());
@@ -828,8 +873,15 @@ mod tests {
         let desk = place.desktop.clone().unwrap();
         assert!(place.start_menu.is_file() && desk.is_file());
         // Again, without the desktop.
-        install(&place, &me, Some(false), &|_| ()).unwrap();
+        install(&place, &me, Some(false), None, &|_| ()).unwrap();
         assert!(!desk.exists() && place.start_menu.is_file());
+        // An update changes nothing in Explorer, and a second tick not what was chosen since.
+        let always = explorer::Choice::new("hikyaku", false);
+        place.explorer.set(&always).unwrap();
+        for ticked in [None, Some(true)] {
+            install(&place, &me, None, ticked, &|_| ()).unwrap();
+            assert_eq!(place.explorer.now(), always);
+        }
 
         // Somebody's own shortcut with our name leads elsewhere, and a note lies beside records.
         let (at, exe, dir, text) = (wide(&desk), wide(&me), wide(&base), wide("x"));
@@ -842,6 +894,8 @@ mod tests {
         // The records stay unless the person says otherwise.
         assert_eq!(remove(&place, false, &|_| ()).unwrap(), None);
         assert!(!place.exe().exists() && !place.start_menu.exists());
+        assert!(!place.explorer.part().exists());
+        assert_eq!(place.explorer.now(), explorer::Choice::off());
         assert!(desk.is_file() && place.program.join("mine.txt").is_file());
         assert!(place.jobs().join("1-2.job").is_file());
         assert!(!place.home.join("WebView2").exists());
@@ -865,27 +919,27 @@ mod tests {
     #[test]
     fn a_program_that_cant_be_read_changes_nothing() {
         let (base, place) = made_up("blocked");
-        install(&place, &harmless(), None, &|_| ()).unwrap();
+        install(&place, &harmless(), None, None, &|_| ()).unwrap();
         let before = fs::read(place.exe()).unwrap();
         assert!(matches!(
-            install(&place, &base.join("gone.exe"), None, &|_| ()).err(),
+            install(&place, &base.join("gone.exe"), None, Some(true), &|_| ()).err(),
             Some(Stop::Other(_))
         ));
         assert_eq!(fs::read(place.exe()).unwrap(), before);
-        assert!(!place.fresh().exists());
+        assert!(!place.fresh().exists() && !place.explorer.part().exists());
         forget_corner(&place);
     }
 
     #[test]
     fn an_older_setup_and_a_link_are_refused() {
         let (base, place) = made_up("refused");
-        install(&place, &harmless(), None, &|_| ()).unwrap();
+        install(&place, &harmless(), None, None, &|_| ()).unwrap();
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey(&place.listed)
             .unwrap();
         key.set_value("DisplayVersion", &"99.0.0").unwrap();
         assert_eq!(
-            install(&place, &harmless(), None, &|_| ()).err(),
+            install(&place, &harmless(), None, None, &|_| ()).err(),
             Some(Stop::Newer)
         );
         forget_corner(&place);

@@ -1,4 +1,5 @@
 #![cfg_attr(not(feature = "console"), windows_subsystem = "windows")]
+mod explorer;
 mod setup;
 mod shell;
 mod updates;
@@ -122,6 +123,31 @@ fn chosen_language() -> String {
         .and_then(|k| k.get_value("Language"))
         .unwrap_or_default()
 }
+/// What was pasted in Explorer, or chosen there in the right-click menu, as the page wants it.
+fn requested(file: Option<std::ffi::OsString>) -> Result<Value, &'static str> {
+    let home = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Hikyaku"));
+    let found = home.zip(file).and_then(|(home, f)| explorer::take(&home, &PathBuf::from(f)));
+    let mut r = found.ok_or(tr(
+        "What Explorer sent couldn’t be read. Nothing was copied or moved.",
+    ))?;
+    if r.what == "paste" {
+        let p = shell::clipboard().filter(|p| p.cut || p.copy);
+        let p = p.ok_or(tr("Copy files in Explorer first."))?;
+        r.what = if p.cut { "move" } else { "copy" }.into();
+        r.files = p.files;
+    }
+    let (files, target) = (r.files.iter().map(|f| f.to_str()).collect::<Option<Vec<_>>>(), r.target.to_str());
+    let (Some(files), Some(target)) = (files, target) else {
+        return Err(tr(
+            "This name has characters Windows can't show. Rename it first.",
+        ));
+    };
+    let shown = json!({"what": r.what, "files": files, "dest": target});
+    if r.what == "move" {
+        shell::forget_cut(&r.files);
+    }
+    Ok(shown)
+}
 fn main() {
     // Portable package smoke test. Never start WebView, IPC, update checks or Explorer.
     if std::env::args_os()
@@ -162,6 +188,14 @@ fn main() {
     if !setup::can_draw() {
         return setup::tell(tr(setup::CANT_DRAW));
     }
+    // Explorer's own request. One that can't be read is never guessed.
+    let request = match words.iter().position(|a| a == "--request") {
+        None => None,
+        Some(i) => match requested(std::env::args_os().nth(i + 2)) {
+            Ok(r) => Some(r),
+            Err(why) => return setup::tell(why),
+        },
+    };
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = window_builder()
         .with_visible(true)
@@ -223,6 +257,8 @@ fn main() {
         settings,
         jobs: local.map(|p| p.join("Jobs")),
         args,
+        request,
+        explorer: setup::installed_here().map(explorer::Place::new),
         enabled: Arc::new(AtomicBool::new(false)),
         busy: Arc::new(AtomicBool::new(false)),
         listening: false,
@@ -265,6 +301,10 @@ struct App {
     settings: Option<RegKey>,
     jobs: Option<PathBuf>,
     args: Vec<PathBuf>,
+    /// From Explorer, for the page to begin with.
+    request: Option<Value>,
+    /// Only the installed Hikyaku can be asked by Explorer.
+    explorer: Option<explorer::Place>,
     /// Ctrl+V in Explorer comes to Hikyaku.
     enabled: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
@@ -285,6 +325,13 @@ struct App {
 impl App {
     fn show(&self, v: Value) {
         show(&self.web, v);
+    }
+    /// What pasting in Explorer does. Null: this Hikyaku isn't installed.
+    fn in_explorer(&self) -> Value {
+        self.explorer.as_ref().map_or(Value::Null, |place| {
+            let now = place.now();
+            json!({"way": now.way, "menu": now.menu})
+        })
     }
     fn warn(&self, s: &str) {
         warn(&self.web, s);
@@ -401,6 +448,12 @@ impl App {
                 first["choices"] = choices;
                 first["language"] = saved("Language").into();
                 first["settings"] = std::env::args_os().any(|a| a == "--settings").into();
+                if let Some(place) = &self.explorer {
+                    // Also after an update of Hikyaku by hand, or a tick in the question.
+                    let _ = place.refresh();
+                }
+                first["explorer"] = self.in_explorer();
+                first["request"] = self.request.take().into();
                 self.show(first);
                 self.update("tick", &Value::Null);
                 self.window.set_visible(true);
@@ -410,9 +463,25 @@ impl App {
                 let chosen = v["language"].as_str().unwrap_or("");
                 self.save("Language", Some(chosen));
                 words::speak(chosen);
+                if let Some(place) = &self.explorer {
+                    let _ = place.refresh();
+                }
                 let words = serde_json::from_str::<Value>(&words::json()).unwrap_or_default();
                 self.show(json!({ "words": words }));
                 self.show(self.updates.shown());
+            }
+            "explorer in" => {
+                if let Some(place) = &self.explorer {
+                    let way = v["way"].as_str().unwrap_or("");
+                    let wanted = explorer::Choice::new(way, v["menu"] == true);
+                    if let Err(e) = place.set(&wanted) {
+                        self.warn(&sentences(&[
+                            tr("Hikyaku couldn’t be added to Explorer. Windows does everything as before."),
+                            &e.to_string(),
+                        ]));
+                    }
+                }
+                self.show(json!({ "explorer": self.in_explorer() }));
             }
             "choices" => self.save("Choices", Some(&v["choices"].to_string())),
             "drag" => {

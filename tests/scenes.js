@@ -53,6 +53,7 @@ function scenes(said) {
     failed: (w) => { start(w); w.receive({ done: true }); w.receive({ stats: { ...stats, reused: 4e8, problem: "IMG_0001.jpg: " + said("The drive is full") } }); },
     moved: (w) => { start(w, "move"); w.receive({ done: true }); w.receive({ stats: { ...stats, failed: 0, farewell: { gone: 611, kept: 2, why: said("Some changed after they were copied. They were kept.") } } }); },
     report: (w) => { start(w); w.receive({ done: true, exportable: true }); w.receive({ stats }); report(w); },
+    explorer: (w) => { open(w); w.receive({ explorer: { way: "ask", menu: true } }); by(w, "gear").click(); },
     settings: (w) => { open(w); by(w, "gear").click(); by(w, "shell").value = "auto"; by(w, "shell").onchange({ target: by(w, "shell") }); },
     updates: (w) => { open(w); by(w, "gear").click(); by(w, "updatesOpen").click(); w.receive({ updates: { version: "1.0.1", latest: "1.2.0", newer: true, checked: 1766500000, storageError: said("Update settings are busy. Reopen this panel to retry.") } }); },
     licences: (w) => { open(w); w.receive({ licences: "0" }); },

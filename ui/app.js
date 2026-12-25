@@ -148,6 +148,28 @@ by("shell").onchange = (e) => {
   shellHelp();
   send("shell", { on: setting !== "off", auto: setting === "auto" });
 };
+/** What pasting in Explorer does. Null: this Hikyaku isn't installed, and has only Ctrl + V while it is open. */
+function inExplorer(now) {
+  by("whenInstalled").hidden = !now;
+  by("whenPortable").hidden = !!now;
+  if (!now) return;
+  by("inExplorer").value = now.way;
+  by("inMenu").checked = now.menu;
+}
+by("inExplorer").onchange = by("inMenu").onchange = () =>
+  send("explorer in", { way: by("inExplorer").value, menu: by("inMenu").checked });
+/** Files that were pasted in Explorer, or chosen there in the right-click menu. */
+function requested(r) {
+  sources = r.files;
+  destination = r.dest;
+  mode = r.what.startsWith("move") ? "move" : "copy";
+  by("conflict").value = "ask";
+  by("originals").value = "bin";
+  by("algorithm").value = "BLAKE3";
+  render();
+  if (r.what.endsWith(" to")) pick("destination");
+  else startJob(null, true);
+}
 document.querySelectorAll("[data-theme]").forEach(
   (el) =>
     (el.onclick = () => {
@@ -972,6 +994,7 @@ window.receive = (v) => {
     if (!by("confirm").open) confirmAction(t("Leave the queue?"), tn("{n} waiting copies will leave the queue. No files will be changed.", queued.length), () => send("exitQueue"));
   } else if (v.updates) updateSettings(v.updates);
   else if (v.words) relabel(v.words);
+  else if (!v.init && "explorer" in v) inExplorer(v.explorer);
   else if (v.licences) {
     text("licenceText", v.licences);
     if (!by("licences").open) by("licences").showModal();
@@ -997,7 +1020,9 @@ window.receive = (v) => {
     if (v.add?.length) add(v.add);
     else render();
     if (v.warn) toast(v.warn);
-    if (v.settings) by("gear").click();
+    inExplorer(v.explorer);
+    if (v.request) requested(v.request);
+    else if (v.settings) by("gear").click();
   } else if (v.collisions) {
     if (stopping || !running) return send("resolve", {choice:"cancel"});
     showConflicts(v);

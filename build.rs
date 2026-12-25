@@ -1,4 +1,49 @@
+use std::{env, fs, path::PathBuf, process::Command};
+include!("explorer/version.rs");
+
+/// The small part that Explorer loads. Only Rust itself is needed for it, and
+/// Hikyaku carries it inside, for whoever switches it on.
+fn explorer_part() {
+    println!("cargo:rerun-if-changed=explorer");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let mut names = Vec::new();
+    entry(&mut names, 0, 0, 0, &[]);
+    let about = version_info("Hikyaku in Explorer", "Hikyaku-Explorer", "Hikyaku-Explorer.dll");
+    entry(&mut names, 16, 1, 0x30, &about);
+    let (list, dll) = (out.join("explorer.res"), out.join("Hikyaku-Explorer.dll"));
+    fs::write(&list, names).unwrap();
+    let mut rustc = Command::new(env::var("RUSTC").unwrap());
+    rustc.args(["--edition=2024", "--crate-type=cdylib", "--crate-name=hikyaku_explorer"]);
+    rustc.arg(format!("--target={}", env::var("TARGET").unwrap()));
+    for option in [
+        "opt-level=s",
+        "lto=yes",
+        "codegen-units=1",
+        "strip=symbols",
+        "target-feature=+crt-static",
+        "control-flow-guard=yes",
+        // Libraries come from System32 only.
+        "link-arg=/DEPENDENTLOADFLAG:0x800",
+        "link-arg=/CETCOMPAT",
+        "link-arg=/PDBALTPATH:none",
+        // The same source gives the same file.
+        "link-arg=/Brepro",
+    ] {
+        rustc.args(["-C", option]);
+    }
+    // Where it was built stays out of it.
+    for place in ["USERPROFILE", "CARGO_MANIFEST_DIR"] {
+        if let Ok(place) = env::var(place) {
+            rustc.arg(format!("--remap-path-prefix={place}=."));
+        }
+    }
+    rustc.args(["-A", "linker_messages", "-C"]).arg(format!("link-arg={}", list.display()));
+    let made = rustc.arg("-o").arg(&dll).arg("explorer/lib.rs").status();
+    assert!(made.unwrap().success(), "the part for Explorer did not build");
+}
+
 fn main() {
+    explorer_part();
     println!("cargo:rerun-if-changed=native/legacy.cpp");
     println!("cargo:rerun-if-changed=vendor/HashLib4CPP");
     cc::Build::new()

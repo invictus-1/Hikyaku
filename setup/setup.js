@@ -51,7 +51,8 @@ window.receive = (v) => {
     removing = i.removing;
     paint(i.theme);
     by("desktop").checked = i.fresh || i.desktop;
-    by("deskRow").hidden = by("looks").hidden = removing;
+    by("explorer").checked = !!i.explorer;
+    by("deskRow").hidden = by("askRow").hidden = by("looks").hidden = removing;
     by("allRow").hidden = !removing || !(i.used || i.theme);
     if (removing) {
       document.title = t("Remove Hikyaku");
@@ -78,7 +79,7 @@ function begin() {
   by("note").textContent = "";
   say(removing ? t("Removing Hikyaku") : t("Installing Hikyaku"), removing ? t("Taking the program off this PC.") : t("Writing the program and reading it back."));
   buttons("", "");
-  send("work", { desktop: by("desktop").checked, everything: by("everything").checked, theme: look });
+  send("work", { desktop: by("desktop").checked, explorer: by("explorer").checked, everything: by("everything").checked, theme: look });
 }
 function end(v) {
   if (still || v.error) finish(v);

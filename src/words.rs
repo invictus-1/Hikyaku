@@ -182,6 +182,10 @@ pub const fn key(text: &'static str) -> &'static str {
 pub fn tr(key: &'static str) -> &'static str {
     tr_in(lang(), key)
 }
+/// For what is said elsewhere: in the language chosen in Settings, whatever this program speaks just now.
+pub fn tr_for(chosen: &str, key: &'static str) -> &'static str {
+    tr_in(chosen_or(chosen, Lang::from_windows()), key)
+}
 fn tr_in(l: Lang, key: &'static str) -> &'static str {
     match table(l).get(key) {
         Some(Said::One(text)) if l != Lang::En => text,
