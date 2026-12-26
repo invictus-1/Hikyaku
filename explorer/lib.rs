@@ -341,7 +341,11 @@ fn in_time(kind: Kind, files: &[PathBuf], target: &Path) -> i64 {
     // While the thread lives this may not be let go of. One that never ends keeps it.
     ALIVE.fetch_add(1, SeqCst);
     let thread = std::thread::Builder::new().spawn(move || {
-        let _ = send.send(why_not(&Dropped { kind, files: &files, target: &target }, &Windows));
+        let why = why_not(&Dropped { kind, files: &files, target: &target }, &Windows);
+        if why == 5 || why == 11 {
+            not_plain(&files, &target);
+        }
+        let _ = send.send(why);
     });
     let Ok(thread) = thread else {
         ALIVE.fetch_sub(1, SeqCst);
@@ -353,6 +357,31 @@ fn in_time(kind: Kind, files: &[PathBuf], target: &Path) -> i64 {
     let _ = thread.join();
     ALIVE.fetch_sub(1, SeqCst);
     why
+}
+/// What the ones that aren't ordinary are, for the log: how many, and Windows' numbers for their kind.
+fn not_plain(files: &[PathBuf], target: &Path) {
+    let begin = Instant::now();
+    let (mut looked, mut gone, mut special, mut bits) = (0, 0, 0, 0);
+    for f in files.iter().take_while(|_| begin.elapsed() < Duration::from_millis(300)) {
+        looked += 1;
+        match kind_on_disk(f) {
+            u32::MAX => gone += 1,
+            a if a & SPECIAL != 0 => {
+                special += 1;
+                bits |= a;
+            }
+            _ => {}
+        }
+    }
+    let folder = kind_on_disk(target);
+    note("paste: looked at, not there, special, their numbers, the folder's", &[looked, gone, special, bits as i64, if folder == u32::MAX { -1 } else { folder as i64 }]);
+}
+/// Links, encrypted files, and files that are only online.
+const SPECIAL: u32 = 0x400 | 0x1000 | 0x4000 | 0x4_0000 | 0x40_0000;
+/// Windows' numbers for what is at this path. All bits: nothing is.
+fn kind_on_disk(path: &Path) -> u32 {
+    // SAFETY: a zero-terminated text.
+    unsafe { GetFileAttributesW(wide(path).as_ptr()) }
 }
 struct Windows;
 impl Pc for Windows {
@@ -370,11 +399,8 @@ impl Pc for Windows {
         Some(from_wide(&root))
     }
     fn plain(&self, path: &Path) -> bool {
-        // Links, encrypted files, and files that are only online.
-        const SPECIAL: u32 = 0x400 | 0x1000 | 0x4000 | 0x4_0000 | 0x40_0000;
-        // SAFETY: a zero-terminated text. A path that isn't there gives all bits.
-        let a = unsafe { GetFileAttributesW(wide(path).as_ptr()) };
-        a != u32::MAX && a & SPECIAL == 0
+        // One that isn't there has all bits.
+        kind_on_disk(path) & SPECIAL == 0
     }
     fn desktop(&self) -> Option<PathBuf> {
         const DESKTOP: Guid = Guid(0xB4BF_CC3A, 0xDB2C, 0x424C, [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41]);
