@@ -909,6 +909,29 @@ fn a_move_on_one_drive_is_a_rename() {
     assert_eq!(fs::read(p.src.join("a/f")).unwrap(), b"second");
     assert!(!p.src.join("a/g").exists());
 }
+/// 69,000 folders stood at 0 % for minutes: Windows was asked about the drive of each one.
+#[test]
+#[ignore = "test PC"]
+fn many_folders_are_not_asked_about_one_by_one() {
+    let p = place("folders");
+    // There already, so that it goes file by file.
+    fs::create_dir_all(p.out("")).unwrap();
+    for i in 0..4000 {
+        p.file(&format!("{}/{i}/f", i % 40), b"1");
+    }
+    let c = Control {
+        timings: Some(Timings::default()),
+        ..Default::default()
+    };
+    let begin = Instant::now();
+    run_saved(&move_job(&p, Originals::Bin), &c, &p.jobs).unwrap();
+    let (all, setup) = (begin.elapsed(), c.timings.as_ref().unwrap().setup_ns.load(Relaxed));
+    clean(&c);
+    assert_eq!(c.complete.load(Relaxed), 4000);
+    let each = Duration::from_nanos(setup / 4000);
+    println!("before the first file: {each:?} for each folder, all of it {all:?}");
+    assert!(each < Duration::from_micros(700), "{each:?} for each folder");
+}
 #[test]
 #[ignore = "test PC"]
 fn originals_that_stay_are_copied_on_one_drive_too() {

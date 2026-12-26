@@ -814,13 +814,18 @@ fn prepare(
     let volume = if test { None } else { Some(Volume::of(&root)?) };
     // On one drive a whole folder moves by changing its name.
     let mut whole = vec![];
+    // Where the files of each chosen item begin, and whether they lie on the destination's drive. All below one item
+    // lie on the drive of that item, as no link is followed: asked for each folder, 69,000 of them took minutes.
+    let mut spans = vec![];
     for (src, rel) in &roots {
         c.phase(src, tr("Looking through"));
-        if job.leaves()
-            && let Some(v) = &volume
-            && src
-                .parent()
-                .is_some_and(|p| Volume::of(p).is_ok_and(|s| s.same(v)))
+        let near = job.leaves()
+            && volume.as_ref().is_some_and(|v| {
+                src.parent()
+                    .is_some_and(|p| Volume::of(p).is_ok_and(|s| s.same(v)))
+            });
+        spans.push((plan.items.len(), near));
+        if near
             && fs::symlink_metadata(root.join(rel))
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         {
@@ -884,15 +889,12 @@ fn prepare(
         && let Some(free) = v.free
     {
         // Files on the destination's own drive only get another name.
-        let mut near = std::collections::HashMap::new();
-        let mut needed = 0;
-        for (item, taken) in plan.items.iter().zip(&taken) {
-            let folder = item.src.parent().unwrap_or(&item.src);
-            let renamed = job.leaves()
-                && *near
-                    .entry(folder)
-                    .or_insert_with(|| Volume::of(folder).is_ok_and(|s| s.same(v)));
-            if !renamed && !(*taken && resolved.conflict == Conflict::Skip) {
+        let (mut needed, mut near, mut spans) = (0, false, spans.iter().peekable());
+        for (i, (item, taken)) in plan.items.iter().zip(&taken).enumerate() {
+            while let Some((_, n)) = spans.next_if(|(first, _)| *first <= i) {
+                near = *n;
+            }
+            if !near && !(*taken && resolved.conflict == Conflict::Skip) {
                 needed += round_up(item.len);
             }
         }
