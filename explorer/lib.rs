@@ -269,6 +269,8 @@ pub trait Pc {
     fn drive(&self, path: &Path) -> Option<PathBuf>;
     /// An ordinary file or folder that is here in full.
     fn plain(&self, path: &Path) -> bool;
+    /// A link to another place.
+    fn link(&self, path: &Path) -> bool;
     fn desktop(&self) -> Option<PathBuf>;
     fn temporary(&self) -> PathBuf;
 }
@@ -316,17 +318,21 @@ pub fn why_not(d: &Dropped, pc: &impl Pc) -> i64 {
         if inside(f, &pc.temporary()) {
             return 10;
         }
-        if !pc.plain(f) {
-            return 11;
-        }
-        match pc.drive(f) {
+        // The drive it lies on: a link itself would name the one it leads to.
+        match f.parent().and_then(|p| pc.drive(p)) {
             None => 12,
             // On one drive a move is only a new name.
             Some(from) if d.kind == Kind::Move && same(&from, &to) => 13,
             _ => 0,
         }
     };
-    d.files.iter().map(of_one).find(|&n| n != 0).unwrap_or(0)
+    if let Some(why) = d.files.iter().map(of_one).find(|&n| n != 0) {
+        return why;
+    }
+    // Hikyaku names a link or a file that is only online, leaves it where it is and does the rest. One link among many
+    // must not send them all to Windows without a word. And never a link alone either: Windows follows it when it moves,
+    // and empties the place it leads to.
+    if d.files.iter().any(|f| pc.plain(f) || pc.link(f)) { 0 } else { 11 }
 }
 /// "D:\…". Network places and Windows' special forms are its own.
 fn letter(path: &Path) -> bool {
@@ -342,10 +348,10 @@ fn in_time(kind: Kind, files: &[PathBuf], target: &Path) -> i64 {
     ALIVE.fetch_add(1, SeqCst);
     let thread = std::thread::Builder::new().spawn(move || {
         let why = why_not(&Dropped { kind, files: &files, target: &target }, &Windows);
-        if why == 5 || why == 11 {
+        let _ = send.send(why);
+        if matches!(why, 0 | 5 | 11) {
             not_plain(&files, &target);
         }
-        let _ = send.send(why);
     });
     let Ok(thread) = thread else {
         ALIVE.fetch_sub(1, SeqCst);
@@ -374,6 +380,9 @@ fn not_plain(files: &[PathBuf], target: &Path) {
         }
     }
     let folder = kind_on_disk(target);
+    if gone + special == 0 && folder & SPECIAL == 0 {
+        return;
+    }
     note("paste: looked at, not there, special, their numbers, the folder's", &[looked, gone, special, bits as i64, if folder == u32::MAX { -1 } else { folder as i64 }]);
 }
 /// Links, encrypted files, and files that are only online.
@@ -401,6 +410,11 @@ impl Pc for Windows {
     fn plain(&self, path: &Path) -> bool {
         // One that isn't there has all bits.
         kind_on_disk(path) & SPECIAL == 0
+    }
+    fn link(&self, path: &Path) -> bool {
+        let a = kind_on_disk(path);
+        // What is only online can be told as one too.
+        a != u32::MAX && a & 0x400 != 0 && a & SPECIAL & !0x400 == 0
     }
     fn desktop(&self) -> Option<PathBuf> {
         const DESKTOP: Guid = Guid(0xB4BF_CC3A, 0xDB2C, 0x424C, [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41]);
@@ -961,10 +975,17 @@ mod tests {
     impl Pc for Made {
         fn drive(&self, path: &Path) -> Option<PathBuf> {
             let p = path.to_str()?;
+            // As Windows says it: a link is on the drive it leads to.
+            if p.ends_with("link to E") {
+                return Some(r"E:\".into());
+            }
             matches!(p.get(..3)?, r"C:\" | r"D:\" | r"E:\").then(|| p[..3].into())
         }
         fn plain(&self, path: &Path) -> bool {
-            !path.to_string_lossy().contains("link")
+            !path.to_string_lossy().contains("link") && !path.to_string_lossy().contains("online")
+        }
+        fn link(&self, path: &Path) -> bool {
+            path.to_string_lossy().contains("link")
         }
         fn desktop(&self) -> Option<PathBuf> {
             Some(r"C:\Me\Desktop".into())
@@ -984,6 +1005,12 @@ mod tests {
         assert!(asked(Kind::Copy, &[r"C:\Me\Desktop\b.txt"], r"E:\"));
         assert!(asked(Kind::Move, &[r"D:\a\b.txt"], r"E:\to"));
         assert!(asked(Kind::Copy, &[r"D:\a"], r"D:\ab"));
+        // A link among others, wherever it is.
+        assert!(asked(Kind::Move, &[r"D:\a\link", r"D:\a\b.txt"], r"E:\to"));
+        assert!(asked(Kind::Move, &[r"D:\a\b.txt", r"D:\a\link"], r"E:\to"));
+        assert!(asked(Kind::Move, &[r"D:\a\b.txt", r"D:\a\online"], r"E:\to"));
+        assert!(asked(Kind::Move, &[r"D:\a\b.txt", r"D:\a\link to E"], r"E:\to"));
+        assert!(asked(Kind::Move, &[r"D:\a\link to E"], r"E:\to"));
     }
     #[test]
     fn everything_else_is_for_windows() {
@@ -999,7 +1026,7 @@ mod tests {
             (Kind::Copy, vec![r"D:\a\b.txt"], ""),
             (Kind::Copy, vec![], r"E:\to"),
             (Kind::Copy, vec![r"C:\Me\Temp\7z\b.txt"], r"E:\to"),
-            (Kind::Copy, vec![r"D:\a\link"], r"E:\to"),
+            (Kind::Copy, vec![r"D:\a\online"], r"E:\to"),
             (Kind::Copy, vec![r"D:\a\b.txt"], r"E:\link"),
             (Kind::Copy, vec![r"D:\a\b.txt", r"\\server\share\b.txt"], r"E:\to"),
             (Kind::Move, vec![r"D:\a\b.txt", r"E:\c.txt"], r"E:\to"),

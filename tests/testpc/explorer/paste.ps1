@@ -92,8 +92,24 @@ function Round_ {
   Paste10 'cut, Documents' "$home_\Documents" 0x58 $true
   Paste10 'copy, folder' C:\t\dst 0x43 $true
   Paste10 'cut, own folder' "$home_\Made up" 0x58 $true }
+# A folder that is a link among ordinary files (2026-12-25: 19 files stayed where they were because of one). Hikyaku moves the rest and names the link.
+function Among($name, $way, $files) {
+  "--- $name"
+  try {
+    Shut; Bye; Set-ItemProperty $OwnKey Way $way; $s = "Y:\$($name -replace '\W', '')"; $to = "C:\t\$($name -replace '\W', '')"; md $s, $to, C:\t\elsewhere -Force | Out-Null; Set-Content C:\t\elsewhere\kept.txt kept
+    for ($i = 1; $i -le $files; $i++) { Set-Content "$s\f$i.txt" "text $i" }; cmd /c mklink /J "$s\a link" C:\t\elsewhere | Out-Null
+    $was = (Lines).Count; $a = Open $s 0; $b = Open $to 645; $p = Item $a 'a link'; [U]::Click($p[0], $p[1]); Combo 0x41; Combo 0x58; $e = Empty_ $b; [U]::Click($e[0], $e[1]); Combo 0x56
+    [void](Until 12 { @(Get-ChildItem $to -Filter f*.txt).Count -eq $files }); Start-Sleep 2; Shot ($name -replace '\W', '')
+    $r = "arrived $(@(Get-ChildItem $to -Filter f*.txt).Count) of $files, left $(@(Get-ChildItem $s -Filter f*.txt).Count), the link still there $(Test-Path "$s\a link"), at the target $(Test-Path "$to\a link"), what it leads to is whole $((Get-Content C:\t\elsewhere\kept.txt -EA 0) -eq 'kept'), Hikyaku runs $([bool](Get-Process Hikyaku -EA 0))"
+    Lines | Select-Object -Skip $was | % { "       $_" }
+    $r } catch { "BAD  $name : $_" }; Key_ 0x1B }
+function Links {
+  $r = @(Among 'a link among three' hikyaku 3); $r; Check 'a link among three: Hikyaku moves the three, the link and what it leads to stay' ("$r" -match 'arrived 3 of 3, left 0, the link still there True, at the target False, what it leads to is whole True, Hikyaku runs True')
+  $r = @(Among 'only a link' hikyaku 0); $r; Check 'only a link: Hikyaku says so, Windows would empty the place it leads to' ("$r" -match 'still there True, at the target False, what it leads to is whole True, Hikyaku runs True')
+  'for comparison, Windows alone:'; Among 'Windows with a link' windows 3 }
 Setup_ $true
 Round_
+Links
 '--- everything it wrote'; Lines
 Check 'no name in what it wrote' (-not ((Lines) -match 'cut|txt|Downloads|Documents|WDAG|:\\'))
 Shut; Bye; $p = Start-Process "$Inst\Hikyaku.exe" '--uninstall --silent' -PassThru -Wait; Start-Sleep 2; Check 'its log went with it' (-not (Test-Path $log))
