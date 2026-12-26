@@ -925,12 +925,18 @@ fn many_folders_are_not_asked_about_one_by_one() {
     };
     let begin = Instant::now();
     run_saved(&move_job(&p, Originals::Bin), &c, &p.jobs).unwrap();
-    let (all, setup) = (begin.elapsed(), c.timings.as_ref().unwrap().setup_ns.load(Relaxed));
+    let (all, setup) = (
+        begin.elapsed(),
+        c.timings.as_ref().unwrap().setup_ns.load(Relaxed),
+    );
     clean(&c);
     assert_eq!(c.complete.load(Relaxed), 4000);
     let each = Duration::from_nanos(setup / 4000);
     println!("before the first file: {each:?} for each folder, all of it {all:?}");
-    assert!(each < Duration::from_micros(700), "{each:?} for each folder");
+    assert!(
+        each < Duration::from_micros(700),
+        "{each:?} for each folder"
+    );
 }
 #[test]
 #[ignore = "test PC"]
@@ -1010,6 +1016,57 @@ fn originals_that_stay_also_stay_after_an_interruption() {
     assert_eq!(fs::read(p.out("small")).unwrap(), b"small");
     assert_eq!(c.farewell.lock().unwrap().clone().unwrap().gone, 0);
     p.no_leftovers();
+}
+/// How many things are in the Recycle Bin of a drive.
+fn in_the_bin(drive: &str) -> usize {
+    fs::read_dir(format!("{drive}\\$Recycle.Bin"))
+        .into_iter()
+        .flatten()
+        .filter_map(|d| fs::read_dir(d.ok()?.path()).ok())
+        .flatten()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("$R")
+        })
+        .count()
+}
+/// One file that stayed sent 258,000 others to the bin one by one, for more than an hour, and Stop did nothing meanwhile.
+#[test]
+#[ignore = "test PC"]
+fn one_file_that_stays_leaves_the_folders_beside_it_whole() {
+    let p = other("beside");
+    for i in 0..600 {
+        p.file(&format!("a/whole/{}/f{i}", i % 5), b"1");
+    }
+    p.file("a/mixed/goes", b"2");
+    fs::create_dir_all(p.src.join("a/empty/inside")).unwrap();
+    let twice = p.file("a/mixed/twice", b"3");
+    fs::hard_link(&twice, p.root.join("its other name")).unwrap();
+    let drive = shown(&p.src)[..2].to_owned();
+    let before = in_the_bin(&drive);
+    let c = Control::default();
+    run_saved(&move_job(&p, Originals::Bin), &c, &p.jobs).unwrap();
+    assert_eq!(c.failed.load(Relaxed), 1);
+    let f = c.farewell.lock().unwrap().clone().unwrap();
+    assert_eq!((f.gone, f.kept), (601, 0), "{f:?}");
+    assert_eq!(fs::read(&twice).unwrap(), b"3");
+    let left = |d: &str| fs::read_dir(p.src.join(d)).unwrap().count();
+    assert_eq!(
+        (left("a"), left("a/mixed")),
+        (1, 1),
+        "empty folders go, too"
+    );
+    // The folder "whole", and the file "goes".
+    assert_eq!(in_the_bin(&drive) - before, 2);
+    // After Stop nothing more goes.
+    let file = p.file("still here", b"4");
+    let c = Control::default();
+    c.stop();
+    originals::to_bin(&c, &[&file]);
+    assert!(file.exists());
 }
 /// Needs a second drive in HIKYAKU_OTHER.
 fn other(name: &str) -> Place {

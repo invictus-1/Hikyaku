@@ -932,7 +932,7 @@ fn prepare(
     move_whole(&ctx, &whole);
     make_folders(&ctx, &folders);
     dispatch(&ctx, &items)?;
-    finish(&ctx, &folders, &job.sources)?;
+    finish(&ctx, &folders)?;
     if job.algorithm != "Off"
         && c.failed.load(Relaxed) == 0
         && c.skipped.load(Relaxed) == 0

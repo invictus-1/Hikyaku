@@ -99,7 +99,7 @@ fn same_content(ctx: &Ctx, item: &Item, done: &Done) -> bool {
 }
 
 /// Everything after the last file.
-pub(super) fn finish(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()> {
+pub(super) fn finish(ctx: &Ctx, folders: &[Folder]) -> io::Result<()> {
     let c = ctx.c;
     c.checkpoint_final()?;
     // The deepest first. Making a file changes the date of its folder.
@@ -110,7 +110,7 @@ pub(super) fn finish(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::
         j.sync()?;
     }
     if ctx.job.mode == Mode::Move {
-        farewell(ctx, folders, sources)?;
+        farewell(ctx, folders)?;
     }
     if c.failed.load(Relaxed) == 0
         && let Some(j) = ctx.journal
@@ -129,27 +129,54 @@ fn unchanged(o: &Original) -> bool {
         .and_then(|f| Version::of(&f))
         .is_ok_and(|v| v == o.version)
 }
-/// Whether a folder holds nothing but files whose copies are proven.
-fn only_proven(folder: &Path, proven: &HashSet<&Path>) -> io::Result<bool> {
-    let mut pending = vec![folder.to_owned()];
-    while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(&dir)? {
+/// The highest folders that hold nothing but files whose copies are proven. Each goes as one, however many files are in it.
+/// One file that stays keeps only its own folder and the ones above it, not everything beside them.
+fn only_proven(folders: &[Folder], proven: &HashSet<&Path>) -> Vec<PathBuf> {
+    // For each folder: whether it can go, and whether a file is below it. The folders inside one come after it in the list.
+    let mut known = HashMap::<&Path, (bool, bool)>::new();
+    let look = |dir: &Path, known: &HashMap<&Path, (bool, bool)>| -> io::Result<(bool, bool)> {
+        let mut files = false;
+        for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let m = entry.metadata()?;
+            let (m, path) = (entry.metadata()?, entry.path());
             if plain(&m).is_err() {
-                return Ok(false);
+                return Ok((false, true));
             }
-            if m.is_dir() {
-                pending.push(entry.path());
-            } else if !proven.contains(entry.path().as_path()) {
-                return Ok(false);
+            let (whole, below) = if m.is_dir() {
+                known.get(path.as_path()).copied().unwrap_or_default()
+            } else {
+                (proven.contains(path.as_path()), true)
+            };
+            if !whole {
+                return Ok((false, true));
             }
+            files |= below;
         }
+        Ok((true, files))
+    };
+    for f in folders.iter().rev() {
+        let found = look(&f.src, &known).unwrap_or_default();
+        known.insert(&f.src, found);
     }
-    Ok(true)
+    folders
+        .iter()
+        .filter(|f| {
+            let above = f.src.parent().and_then(|p| known.get(p));
+            // An empty folder inside another isn't worth an entry of its own in the bin: it is removed at the end.
+            known[f.src.as_path()].0
+                && above.is_none_or(|a| !a.0)
+                && (above.is_none() || known[f.src.as_path()].1)
+        })
+        .map(|f| f.src.clone())
+        .collect()
 }
-fn to_bin(paths: &[&Path]) {
+pub(super) fn to_bin(c: &Control, paths: &[&Path]) {
     for part in paths.chunks(500) {
+        // Windows takes its time with many single files. Stop has to be heard in between.
+        if c.checkpoint().is_err() {
+            return;
+        }
+        c.phase(part[0], tr("Putting the originals in the Recycle Bin"));
         // Explorer's own functions take ordinary paths.
         let names = part
             .iter()
@@ -161,7 +188,7 @@ fn to_bin(paths: &[&Path]) {
         unsafe { recycle(list.as_ptr(), list.len() as u32) };
     }
 }
-fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()> {
+fn farewell(ctx: &Ctx, folders: &[Folder]) -> io::Result<()> {
     let c = ctx.c;
     let mut done = std::mem::take(&mut *ctx.done.lock().unwrap());
     let mut result = Farewell::default();
@@ -198,26 +225,17 @@ fn farewell(ctx: &Ctx, folders: &[Folder], sources: &[PathBuf]) -> io::Result<()
             .iter()
             .map(|o| o.path.as_path())
             .collect::<HashSet<_>>();
-        // A folder that was moved completely goes as one.
-        let mut together = vec![];
-        for s in sources {
-            if let Ok(s) = resolve_existing(s)
-                && s.is_dir()
-                && folders.iter().any(|f| f.src == s)
-                && only_proven(&s, &proven).unwrap_or(false)
-            {
-                together.push(s);
-            }
-        }
-        to_bin(&together.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+        let together = only_proven(folders, &proven);
+        to_bin(
+            c,
+            &together.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+        );
         let single = done
             .iter()
             .map(|o| o.path.as_path())
             .filter(|p| fs::exists(p).unwrap_or(true))
             .collect::<Vec<_>>();
-        if c.checkpoint().is_ok() {
-            to_bin(&single);
-        }
+        to_bin(c, &single);
     } else {
         for o in &done {
             if c.checkpoint().is_err() {

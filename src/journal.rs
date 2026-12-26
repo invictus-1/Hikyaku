@@ -634,7 +634,7 @@ fn resume_record(
     // Before an original goes, its copy is read once more: a while has passed.
     recheck_moves(&ctx, again)?;
     dispatch(&ctx, &remaining)?;
-    finish(&ctx, &saved.folders, &saved.head.job.sources)?;
+    finish(&ctx, &saved.folders)?;
     Ok(start.elapsed())
 }
 
