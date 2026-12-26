@@ -123,6 +123,7 @@ struct Started {
 unsafe extern "system" {
     #[cfg(not(test))]
     fn DisableThreadLibraryCalls(module: Ptr) -> i32;
+    fn GetLocalTime(time: *mut u16);
     fn LoadLibraryExW(name: *const u16, file: Ptr, flags: u32) -> Ptr;
     fn GetProcAddress(module: Ptr, name: *const u8) -> Ptr;
     fn GlobalLock(h: Ptr) -> Ptr;
@@ -132,6 +133,7 @@ unsafe extern "system" {
     fn GetVolumePathNameW(path: *const u16, root: *mut u16, n: u32) -> i32;
     fn GetFileAttributesW(path: *const u16) -> u32;
     fn CloseHandle(h: Ptr) -> i32;
+    fn GetLastError() -> u32;
     fn CreateProcessW(
         exe: *const u16,
         line: *mut u16,
@@ -156,6 +158,7 @@ unsafe extern "system" {
     fn SetMenuDefaultItem(menu: Ptr, id: u32, by_position: u32) -> i32;
     fn GetActiveWindow() -> Ptr;
     fn SetForegroundWindow(window: Ptr) -> i32;
+    #[cfg(not(test))]
     fn MessageBoxW(parent: Ptr, text: *const u16, title: *const u16, kind: u32) -> i32;
     fn DestroyIcon(icon: Ptr) -> i32;
 }
@@ -176,6 +179,7 @@ unsafe extern "system" {
     fn RegGetValueW(root: isize, key: *const u16, name: *const u16, kinds: u32, kind: *mut u32, data: Ptr, n: *mut u32) -> u32;
     fn RegSetKeyValueW(root: isize, key: *const u16, name: *const u16, kind: u32, data: *const c_void, n: u32) -> u32;
 }
+const LOCAL: Guid = Guid(0xF1B3_2785, 0x6FBA, 0x4FCF, [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91]);
 const PERSON: isize = 0x8000_0001u32 as i32 as isize;
 
 fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -194,6 +198,28 @@ const fn key(text: &'static str) -> &'static str {
 }
 include!("shared.rs");
 
+/// What happened, one line each, in "Explorer.log" beside Hikyaku's own things: fixed words and numbers, never a name of a
+/// file or folder. It begins anew at 64 KB. Whatever goes wrong with it is of no concern.
+fn note(what: &str, numbers: &[i64]) {
+    // Switched off or uninstalled, it leaves nothing behind.
+    if cfg!(test) || setting("Way").is_none() {
+        return;
+    }
+    let mut t = [0u16; 8];
+    // SAFETY: room for Windows' eight numbers of a time.
+    unsafe { GetLocalTime(t.as_mut_ptr()) };
+    let said: String = numbers.iter().map(|n| format!(" {n}")).collect();
+    let line = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {what}{said}\r\n", t[0], t[1], t[3], t[4], t[5], t[6], t[7]);
+    let Some(file) = known(&LOCAL).map(|l| l.join(r"Hikyaku\Explorer.log")) else {
+        return;
+    };
+    let full = std::fs::metadata(&file).is_ok_and(|m| m.len() > 64 << 10);
+    let open = std::fs::OpenOptions::new().create(true).append(!full).write(true).truncate(full).open(&file);
+    if let Ok(mut f) = open {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+}
 /// A value there, up to 4,000 letters.
 fn setting(name: &str) -> Option<String> {
     let mut b = vec![0u16; 4000];
@@ -216,6 +242,10 @@ fn text(name: &str) -> String {
     })
 }
 fn program() -> Option<PathBuf> {
+    // A test doesn't depend on what is installed.
+    if cfg!(test) {
+        return std::env::current_exe().ok();
+    }
     let exe = PathBuf::from(setting("Program")?);
     (exe.is_absolute() && exe.is_file()).then_some(exe)
 }
@@ -250,28 +280,53 @@ fn inside(a: &Path, b: &Path) -> bool {
 }
 /// More at once than anybody chooses by hand goes to Windows.
 const MOST: usize = 50_000;
-/// A drop Hikyaku can take over. All others are Windows' own, as always.
-pub fn ours(d: &Dropped, pc: &impl Pc) -> bool {
+/// 0 for a drop Hikyaku can take over. All others are Windows' own, as always, each with its reason as a number.
+pub fn why_not(d: &Dropped, pc: &impl Pc) -> i64 {
     let Some(to) = pc.drive(d.target) else {
-        return false;
+        return 1;
     };
     let begin = Instant::now();
-    !d.files.is_empty()
-        && d.files.len() <= MOST
-        && pc.desktop().is_some_and(|desk| !same(&desk, d.target))
-        && pc.plain(d.target)
-        && d.files.iter().all(|f| {
-            // Looking at a slow drive for long would hold up Explorer.
-            begin.elapsed() < Duration::from_secs(1)
-                && f.file_name().is_some()
-                && f.parent().is_some_and(|p| !same(p, d.target))
-                && !inside(d.target, f)
-                // Programs clear their own files there away after a drop.
-                && !inside(f, &pc.temporary())
-                && pc.plain(f)
-                // On one drive a move is only a new name.
-                && pc.drive(f).is_some_and(|from| d.kind == Kind::Copy || !same(&from, &to))
-        })
+    if d.files.is_empty() {
+        return 2;
+    }
+    if d.files.len() > MOST {
+        return 3;
+    }
+    if !pc.desktop().is_some_and(|desk| !same(&desk, d.target)) {
+        return 4;
+    }
+    if !pc.plain(d.target) {
+        return 5;
+    }
+    let of_one = |f: &PathBuf| {
+        // Looking at a slow drive for long would hold up Explorer.
+        if begin.elapsed() >= Duration::from_secs(1) {
+            return 6;
+        }
+        if f.file_name().is_none() {
+            return 7;
+        }
+        if !f.parent().is_some_and(|p| !same(p, d.target)) {
+            return 8;
+        }
+        if inside(d.target, f) {
+            return 9;
+        }
+        // Programs clear their own files there away after a drop.
+        if inside(f, &pc.temporary()) {
+            return 10;
+        }
+        if !pc.plain(f) {
+            return 11;
+        }
+        match pc.drive(f) {
+            None => 12,
+            // On one drive a move is only a new name.
+            Some(from) if d.kind == Kind::Move && same(&from, &to) => 13,
+            _ => 0,
+        }
+    };
+    d.files.iter().map(of_one).find(|&n| n != 0).unwrap_or(0)
 }
 /// "D:\…". Network places and Windows' special forms are its own.
 fn letter(path: &Path) -> bool {
@@ -279,25 +334,25 @@ fn letter(path: &Path) -> bool {
     let b = name.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\"
 }
-/// `ours`, but a drive that doesn't answer can't hold up Explorer: then it is Windows' own.
-fn in_time(kind: Kind, files: &[PathBuf], target: &Path) -> bool {
+/// `why_not`, but a drive that doesn't answer can't hold up Explorer: then it is Windows' own.
+fn in_time(kind: Kind, files: &[PathBuf], target: &Path) -> i64 {
     let (files, target) = (files.to_vec(), target.to_owned());
     let (send, answer) = std::sync::mpsc::channel();
     // While the thread lives this may not be let go of. One that never ends keeps it.
     ALIVE.fetch_add(1, SeqCst);
     let thread = std::thread::Builder::new().spawn(move || {
-        let _ = send.send(ours(&Dropped { kind, files: &files, target: &target }, &Windows));
+        let _ = send.send(why_not(&Dropped { kind, files: &files, target: &target }, &Windows));
     });
     let Ok(thread) = thread else {
         ALIVE.fetch_sub(1, SeqCst);
-        return false;
+        return 20;
     };
-    let Ok(good) = answer.recv_timeout(Duration::from_millis(1500)) else {
-        return false;
+    let Ok(why) = answer.recv_timeout(Duration::from_millis(1500)) else {
+        return 21;
     };
     let _ = thread.join();
     ALIVE.fetch_sub(1, SeqCst);
-    good
+    why
 }
 struct Windows;
 impl Pc for Windows {
@@ -477,9 +532,9 @@ unsafe extern "system" fn in_front(window: Ptr, message: u32, _: usize, _: isize
 
 /// Starts Hikyaku with a request. The names go into a file: a command line has no room for many.
 fn start(what: &str, target: &Path, files: &[PathBuf]) -> bool {
-    const LOCAL: Guid = Guid(0xF1B3_2785, 0x6FBA, 0x4FCF, [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91]);
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let (Some(exe), Some(folder)) = (program(), known(&LOCAL).map(|l| l.join(r"Hikyaku\Requests"))) else {
+        note("start: no program or no folder", &[program().is_some() as i64]);
         return false;
     };
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -497,6 +552,10 @@ fn start(what: &str, target: &Path, files: &[PathBuf]) -> bool {
         && unsafe {
             CreateProcessW(wide(&exe).as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), 0, 0, null_mut(), null(), &startup, &mut started) != 0
         };
+    // SAFETY: only reads a number of this thread.
+    let error = if good { 0 } else { unsafe { GetLastError() } };
+    let unwritten = written.as_ref().err().map_or(0, |e| e.raw_os_error().unwrap_or(-1));
+    note("start: written, started, error of writing, Windows' error, number of the program", &[written.is_ok() as i64, good as i64, unwritten as i64, error as i64, started.ids[0] as i64]);
     if good {
         // SAFETY: as above.
         unsafe {
@@ -522,6 +581,8 @@ struct Object {
     files: RefCell<Vec<PathBuf>>,
     /// What the items of the menu stand for.
     items: RefCell<Vec<&'static str>>,
+    /// One of them was chosen.
+    done: Cell<bool>,
     /// What is being pasted, held until the drop is over.
     data: Cell<Ptr>,
 }
@@ -560,7 +621,10 @@ static ALIVE: AtomicIsize = AtomicIsize::new(0);
 
 /// A mistake in here must never end Explorer.
 fn guarded(or: Hr, f: impl FnOnce() -> Hr) -> Hr {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(or)
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        let _ = catch_unwind(|| note("a mistake of our own", &[]));
+        or
+    })
 }
 unsafe fn from_menu(p: Ptr) -> *mut Object {
     unsafe { p.byte_sub(std::mem::offset_of!(Object, menu)).cast() }
@@ -621,6 +685,8 @@ unsafe extern "system" fn initialize(p: Ptr, folder: *const c_void, data: Ptr, _
         let place = !folder.is_null() && SHGetPathFromIDListEx(folder, b.as_mut_ptr(), 32768, 0) != 0;
         *o.target.borrow_mut() = if place { from_wide(&b) } else { PathBuf::new() };
         *o.files.borrow_mut() = files_of(data).unwrap_or_default();
+        o.items.borrow_mut().clear();
+        o.done.set(false);
         if !data.is_null() {
             method::<Count>(data, 1)(data);
         }
@@ -643,26 +709,44 @@ unsafe extern "system" fn query(p: Ptr, menu: Ptr, at: u32, first: u32, last: u3
     // The result is how many items were added. None: Windows goes on as always.
     guarded(0, || unsafe {
         let o = &*from_menu(p);
-        o.items.borrow_mut().clear();
         let only = flags & DEFAULT_ONLY != 0;
         let (files, target) = (o.files.borrow(), o.target.borrow());
+        let default = if o.drop { GetMenuDefaultItem(menu, 0, 0) } else { 0 };
+        if o.drop {
+            note("paste: flags, first, last, Windows' choice, files", &[flags as i64, first as i64, last as i64, default as i32 as i64, files.len() as i64]);
+        }
         if (!o.drop && only) || last < first || last - first < 2 || program().is_none() {
             return 0;
         }
         let mut items = vec![];
-        if o.drop {
-            let Some(kind) = kind_of(GetMenuDefaultItem(menu, 0, 0)) else {
+        // Asked again about the same: the same answer, and no second question. A "no" takes no earlier "yes" back, or
+        // Windows could come with an item nobody knows any more, and nothing at all would happen.
+        let again = o.drop && !o.items.borrow().is_empty();
+        if again {
+            if default >= first && default <= last {
+                note("paste: asked again, our item is there", &[]);
+                return 0;
+            }
+            items.clone_from(&o.items.borrow());
+        } else if o.drop {
+            let Some(kind) = kind_of(default) else {
+                note("paste: Windows' choice isn't copying or moving", &[default as i32 as i64]);
                 return 0;
             };
             let way = setting("Way").unwrap_or_default();
             if !matches!(way.as_str(), "ask" | "hikyaku") {
+                note("paste: Windows is chosen", &[]);
                 return 0;
             }
             // Dragging is Windows' own: nothing says which button of the mouse it was, and with the right one Windows
             // shows its menu. Pasting offers one choice only, and says what was meant when it was copied or cut.
             let choices = (0..GetMenuItemCount(menu)).filter(|&i| matches!(GetMenuItemID(menu, i), 1..=3)).count();
             let (meant, dragged) = (number(o.data.get(), "Preferred DropEffect"), number(o.data.get(), "InShellDragLoop"));
-            if choices != 1 || meant.is_none() || dragged.is_some() || !in_time(kind, &files, &target) {
+            let begin = Instant::now();
+            let why = if choices != 1 || meant.is_none() || dragged.is_some() { 30 } else { in_time(kind, &files, &target) };
+            let number_of = |n: Option<u32>| n.map_or(-1, |n| n as i64);
+            note("paste: choices, meant, dragged, why Windows does it (0: Hikyaku does), ms", &[choices as i64, number_of(meant), number_of(dragged), why, begin.elapsed().as_millis() as i64]);
+            if why != 0 {
                 return 0;
             }
             let answer = if way == "ask" { ask(kind, &files, &target) } else { Answer::Hikyaku };
@@ -683,6 +767,7 @@ unsafe extern "system" fn query(p: Ptr, menu: Ptr, at: u32, first: u32, last: u3
                 items.extend(["copy to", "move to"]);
             }
         }
+        o.items.borrow_mut().clear();
         for (i, item) in items.iter().enumerate() {
             let label = match *item {
                 "paste" => text("Paste"),
@@ -696,7 +781,11 @@ unsafe extern "system" fn query(p: Ptr, menu: Ptr, at: u32, first: u32, last: u3
             o.items.borrow_mut().push(item);
         }
         if o.drop && SetMenuDefaultItem(menu, first, 0) == 0 {
-            o.items.borrow_mut().clear();
+            // It stays Windows' choice. The item is known all the same, should Windows come with it.
+            note("paste: our item isn't the choice", &[GetLastError() as i64]);
+        }
+        if o.drop {
+            note("paste: our item is in, chosen now", &[items.len() as i64, GetMenuDefaultItem(menu, 0, 0) as i32 as i64]);
         }
         items.len() as Hr
     })
@@ -706,13 +795,26 @@ unsafe extern "system" fn invoke(p: Ptr, what: *const Invoke) -> Hr {
         let o = &*from_menu(p);
         // A number, or a text for programs that call it by a name. It has none.
         let verb = (*what).verb as usize;
-        let Some(item) = (verb >> 16 == 0).then(|| o.items.borrow().get(verb).copied()).flatten() else {
+        let known = o.items.borrow().len();
+        let item = (verb >> 16 == 0).then(|| o.items.borrow().get(verb).copied()).flatten();
+        note("chosen: of a paste, number or -1 for a name, known items, one of them, done before", &[o.drop as i64, if verb >> 16 == 0 { verb as i64 } else { -1 }, known as i64, item.is_some() as i64, o.done.get() as i64]);
+        let failed = || {
+            // A test shows nobody a window.
+            #[cfg(not(test))]
+            MessageBoxW((*what).window, wide(text("Failed")).as_ptr(), wide("Hikyaku").as_ptr(), 0x30);
+        };
+        let Some(item) = item else {
+            // Windows counts on us and does nothing itself. Then nobody may be left without a word.
+            if o.drop && verb >> 16 == 0 && !o.done.get() {
+                failed();
+            }
             return E_FAIL;
         };
         // Once is enough, whoever calls again.
         o.items.borrow_mut().clear();
+        o.done.set(true);
         if item != "nothing" && !start(item, &o.target.borrow(), &o.files.borrow()) {
-            MessageBoxW((*what).window, wide(text("Failed")).as_ptr(), wide("Hikyaku").as_ptr(), 0x30);
+            failed();
         }
         S_OK
     })
@@ -771,6 +873,7 @@ unsafe extern "system" fn create(p: Ptr, outer: Ptr, id: *const Guid, to: *mut P
             target: RefCell::default(),
             files: RefCell::default(),
             items: RefCell::default(),
+            done: Cell::new(false),
             data: Cell::new(null_mut()),
         }));
         let r = face(o, id, to);
@@ -825,6 +928,8 @@ pub unsafe extern "system" fn DllMain(module: Ptr, why: u32, _: Ptr) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Counting what is alive goes for the whole program: one such test at a time.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     /// Drives D and E, a folder for temporary files, and a link.
     struct Made;
     impl Pc for Made {
@@ -844,7 +949,7 @@ mod tests {
     }
     fn asked(kind: Kind, files: &[&str], target: &str) -> bool {
         let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-        ours(&Dropped { kind, files: &files, target: Path::new(target) }, &Made)
+        why_not(&Dropped { kind, files: &files, target: Path::new(target) }, &Made) == 0
     }
     #[test]
     fn ordinary_files_are_for_hikyaku() {
@@ -880,6 +985,7 @@ mod tests {
     /// Explorer's own way through it: a factory, an object with both faces, and nothing left at the end.
     #[test]
     fn it_answers_and_lets_go() {
+        let _one = ONE.lock();
         unsafe {
             let (mut factory, mut init, mut menu, mut none) = (null_mut(), null_mut(), null_mut(), null_mut());
             assert_eq!(DllGetClassObject(&ICONTEXTMENU, &ICLASSFACTORY, &mut factory), CLASS_E_CLASSNOTAVAILABLE);
@@ -904,6 +1010,40 @@ mod tests {
             }
             assert_eq!(init_release(init), 0);
             assert_eq!(DllCanUnloadNow(), S_OK);
+        }
+    }
+    /// Windows may ask twice about one paste. The second time must not lose what was offered the first time.
+    #[test]
+    fn asked_twice_the_offer_stays() {
+        let _one = ONE.lock();
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreatePopupMenu() -> Ptr;
+            fn DestroyMenu(menu: Ptr) -> i32;
+        }
+        unsafe {
+            let (mut factory, mut init, mut face) = (null_mut(), null_mut(), null_mut());
+            assert_eq!(DllGetClassObject(&DROP, &ICLASSFACTORY, &mut factory), S_OK);
+            assert_eq!(create(factory, null_mut(), &ISHELLEXTINIT, &mut init), S_OK);
+            assert_eq!(init_ask(init, &ICONTEXTMENU, &mut face), S_OK);
+            let o = &*from_menu(face);
+            let menu = CreatePopupMenu();
+            o.items.borrow_mut().push("nothing");
+            // The menu is new: the item comes in again, and is the choice.
+            assert_eq!(query(face, menu, 0, 100, 200, 1), 1);
+            assert_eq!(GetMenuDefaultItem(menu, 0, 0), 100);
+            // It is in there already: no second one.
+            assert_eq!(query(face, menu, 0, 100, 200, 1), 0);
+            assert_eq!(GetMenuItemCount(menu), 1);
+            let mut call: Invoke = std::mem::zeroed();
+            assert_eq!(invoke(face, &call), S_OK);
+            // Only once, and a number nobody gave out is refused.
+            assert_eq!(invoke(face, &call), E_FAIL);
+            call.verb = 7 as *const u8;
+            assert_eq!(invoke(face, &call), E_FAIL);
+            DestroyMenu(menu);
+            init_release(init);
+            init_release(init);
         }
     }
     #[test]

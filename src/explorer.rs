@@ -310,8 +310,9 @@ fn parse(bytes: &[u8]) -> Option<Request> {
         files,
     })
 }
-/// Requests nobody came for, when Hikyaku goes.
+/// Requests nobody came for and what the part in Explorer wrote down, when Hikyaku goes.
 pub fn forget_requests(home: &Path) {
+    let _ = fs::remove_file(home.join("Explorer.log"));
     let folder = requests(home);
     let plain = fs::symlink_metadata(&folder)
         .is_ok_and(|m| m.is_dir() && m.file_attributes() & LINK == 0);
