@@ -384,6 +384,33 @@ fn one_bad_item_does_not_stop_the_rest() {
     assert!(!fs::exists(p.out("link")).unwrap());
     p.no_leftovers();
 }
+/// Files and folders kept by OneDrive carry a mark that isn't a link. `tests/testpc/cloud.ps1` makes such a folder up and names it in
+/// `HIKYAKU_CLOUD`: `Kept` with `near.txt` in it, both on this PC, and an empty `Into`.
+#[test]
+#[ignore = "needs a made-up cloud, only in the throwaway Windows"]
+fn from_a_cloud_and_into_it() {
+    let cloud = PathBuf::from(std::env::var_os("HIKYAKU_CLOUD").unwrap());
+    for f in ["Kept", "Kept/near.txt", "Into"] {
+        let a = fs::symlink_metadata(cloud.join(f))
+            .unwrap()
+            .file_attributes();
+        println!("{f}: attributes {a:x}");
+    }
+    let p = place("cloud");
+    let mut job = p.job(Conflict::Skip);
+    job.sources = vec![cloud.join("Kept")];
+    let c = Control::default();
+    run_saved(&job, &c, &p.jobs).unwrap();
+    clean(&c);
+    assert_eq!(fs::read(p.dst.join("Kept/near.txt")).unwrap().len(), 5000);
+    p.file("mine.txt", b"mine");
+    let mut job = p.job(Conflict::Skip);
+    job.destination = cloud.join("Into");
+    let c = Control::default();
+    run_saved(&job, &c, &p.root.join("jobs2")).unwrap();
+    clean(&c);
+    assert_eq!(fs::read(cloud.join("Into/src/mine.txt")).unwrap(), b"mine");
+}
 fn junction(link: &Path, to: &Path) {
     let ok = std::process::Command::new("cmd")
         .args(["/c", "mklink", "/J", &shown(link), &shown(to)])
