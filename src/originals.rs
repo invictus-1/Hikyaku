@@ -31,6 +31,7 @@ pub(super) fn recheck_moves(ctx: &Ctx, again: Vec<(usize, Item, Done, PathBuf)>)
                     src: target.clone(),
                     rel: PathBuf::new(),
                     len: done.size,
+                    modified: None,
                     approved: None,
                     proof: Some(done.proof.clone()),
                 };

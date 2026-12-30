@@ -435,6 +435,7 @@ fn a_swapped_folder_sends_nothing_elsewhere() {
         rel: Path::new("a").join(src.file_name().unwrap()),
         src,
         len,
+        modified: None,
         approved: None,
         proof: None,
     };
@@ -913,6 +914,56 @@ fn move_job(p: &Place, originals: Originals) -> Job {
     job.mode = Mode::Move;
     job.originals = originals;
     job
+}
+/// Seen in the killed-transfer test on 2026-12-30: 1 of about 25 said "It isn't there any more", though the file had arrived.
+#[test]
+#[ignore = "test PC"]
+fn a_move_cut_off_before_it_was_written_down_is_found() {
+    for (conflict, before) in [
+        (Conflict::Skip, None),
+        (Conflict::Both, Some("f (2)")),
+        (Conflict::Newer, Some("f")),
+    ] {
+        let p = place("unrecorded");
+        p.file("f", b"moved");
+        p.file("g", b"other");
+        fs::create_dir(p.dst.join("src")).unwrap();
+        if before.is_some() {
+            fs::write(p.out("f"), b"older").unwrap();
+            let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            let f = File::options().write(true).open(p.out("f")).unwrap();
+            f.set_modified(old).unwrap();
+        }
+        let mut job = move_job(&p, Originals::Delete);
+        job.conflict = conflict;
+        // One of the two arrives without being written down.
+        let c = Control::with(Fault::Unrecorded);
+        run_saved(&job, &c, &p.jobs).unwrap();
+        assert_eq!(c.failed.load(Relaxed), 1);
+        let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+        let c = Control::default();
+        resume(&p.jobs, &id, &c).unwrap();
+        clean(&c);
+        assert_eq!(status(&c, "f").status, "Moved");
+        let new = if before.is_some_and(|b| b != "f") { "f (2)" } else { "f" };
+        assert_eq!(fs::read(p.out(new)).unwrap(), b"moved");
+        assert_eq!(fs::read(p.out("g")).unwrap(), b"other");
+        let kept = p.found().iter().any(|(_, b)| b == b"older");
+        assert_eq!(kept, before.is_some());
+        assert!(!p.src.exists());
+    }
+    // What is there may also be another file. Then it stays a fault.
+    let p = place("not-ours");
+    p.file("f", b"moved");
+    fs::create_dir(p.dst.join("src")).unwrap();
+    let c = Control::with(Fault::Unrecorded);
+    run_saved(&move_job(&p, Originals::Delete), &c, &p.jobs).unwrap();
+    fs::write(p.out("f"), b"wrong").unwrap();
+    let id = pending(&p.jobs).unwrap()[0].id().to_owned();
+    let c = Control::default();
+    resume(&p.jobs, &id, &c).unwrap();
+    assert_eq!(c.failed.load(Relaxed), 1);
+    assert_eq!(fs::read(p.out("f")).unwrap(), b"wrong");
 }
 #[test]
 #[ignore = "test PC"]

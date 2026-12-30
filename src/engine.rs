@@ -512,7 +512,13 @@ impl Ctx<'_> {
         let src = self
             .c
             .gauge
-            .ask(|| Direct::source(&item.src, self.job.leaves()))?;
+            .ask(|| Direct::source(&item.src, self.job.leaves()));
+        let src = match src {
+            Err(e) if self.resumed && self.job.leaves() && e.kind() == io::ErrorKind::NotFound => {
+                return self.moved_before(item)?.map(Start::Ready).ok_or(e);
+            }
+            src => src?,
+        };
         let m = src.0.metadata()?;
         let size = m.len();
         // The scan may be older than the file.
@@ -572,6 +578,8 @@ impl Ctx<'_> {
             let mut detail = String::new();
             match self.publish(item, &opened.src.0, &opened.basic, &mut detail) {
                 Ok(target) => {
+                    #[cfg(test)]
+                    self.c.trip(Fault::Unrecorded)?;
                     self.c.bytes.fetch_add(size, Relaxed);
                     self.c.checked.fetch_add(size, Relaxed);
                     return Ok(Start::Ready(Outcome {
@@ -591,6 +599,45 @@ impl Ctx<'_> {
             }
         }
         Ok(Start::Copy(opened))
+    }
+    /// A move on one drive only renames, and the interruption can come before that is
+    /// written down. Then the original is gone, and the file with its size and its
+    /// time of change is already at its new place.
+    fn moved_before(&self, item: &Item) -> io::Result<Option<Outcome>> {
+        let base = self.target(item);
+        let mut target = base.clone();
+        let mut n = 2;
+        while let Some(there) = open_existing(&target)? {
+            let m = there.metadata()?;
+            let same = m.len() == item.len && item.modified == Some(m.last_write_time() as i64);
+            if m.is_file() && same {
+                let mut detail = tr("Moved in place, nothing had to be copied.").to_owned();
+                let kept = self.root.join(&self.kept).join(&item.rel);
+                let replaces = matches!(self.job.conflict, Conflict::Newer | Conflict::Replace);
+                if replaces && fs::symlink_metadata(&kept).is_ok() {
+                    also(
+                        &mut detail,
+                        &fill("The earlier file is at {path}", &[("path", &shown(&kept))]),
+                    );
+                }
+                self.c.bytes.fetch_add(item.len, Relaxed);
+                self.c.checked.fetch_add(item.len, Relaxed);
+                self.c.reused.fetch_add(item.len, Relaxed);
+                return Ok(Some(Outcome {
+                    status: "Moved",
+                    target,
+                    detail,
+                    size: item.len,
+                    ..Default::default()
+                }));
+            }
+            if !matches!(self.job.conflict, Conflict::Both) {
+                break;
+            }
+            target = numbered(&base, n);
+            n += 1;
+        }
+        Ok(None)
     }
     /// After an interruption a finished file can lack its record. Its content
     /// tells.

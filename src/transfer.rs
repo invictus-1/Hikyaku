@@ -275,6 +275,8 @@ enum Fault {
     WrongAlways,
     Publish,
     BetweenRenames,
+    /// Moved, and gone before that was written down.
+    Unrecorded,
 }
 #[cfg(test)]
 impl Control {
@@ -483,6 +485,9 @@ struct Item {
     /// Below the destination folder.
     rel: PathBuf,
     len: u64,
+    /// When the original was last changed. With its size it tells a file that was moved right before an interruption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified: Option<i64>,
     /// The file that may be replaced, as it was when the question was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approved: Option<Version>,
@@ -536,7 +541,8 @@ impl<'a> Plan<'a> {
             why,
         });
     }
-    fn file(&mut self, src: PathBuf, rel: PathBuf, len: u64, beside: bool) {
+    fn file(&mut self, src: PathBuf, rel: PathBuf, m: &fs::Metadata, beside: bool) {
+        let len = m.len();
         self.ctrl.total.fetch_add(len, Relaxed);
         self.ctrl.count.fetch_add(1, Relaxed);
         self.beside.push(beside);
@@ -544,6 +550,7 @@ impl<'a> Plan<'a> {
             src,
             rel,
             len,
+            modified: Some(m.last_write_time() as i64),
             approved: None,
             proof: None,
         });
@@ -559,7 +566,7 @@ impl<'a> Plan<'a> {
             }
         };
         if m.is_file() {
-            self.file(src, rel, m.len(), true);
+            self.file(src, rel, &m, true);
             return Ok(());
         }
         let mut pending = vec![(src, rel, Basic::of(&m), true)];
@@ -633,7 +640,7 @@ impl<'a> Plan<'a> {
                 } else if m.is_dir() {
                     pending.push((path, to, Basic::of(&m), !new));
                 } else {
-                    self.file(path, to, m.len(), !new);
+                    self.file(path, to, &m, !new);
                 }
             }
         }

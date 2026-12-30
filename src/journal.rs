@@ -672,6 +672,7 @@ fn recheck_record(
                 src: root.join(&d.target),
                 rel: PathBuf::new(),
                 len: d.size,
+                modified: None,
                 approved: None,
                 proof: Some(d.proof),
             };
