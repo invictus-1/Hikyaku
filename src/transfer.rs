@@ -333,12 +333,16 @@ fn shown(p: &Path) -> String {
     }
     s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_owned)
 }
+/// The same steps and words as in the window (`size` in ui/app.js): 1,024, as Windows counts.
 fn size_text(n: u64) -> String {
-    match n {
-        0..1_000_000 => fill("{n} KB", &[("n", &n.div_ceil(1000))]),
-        1_000_000..1_000_000_000 => fill("{n} MB", &[("n", &tenths(n as f64 / 1e6))]),
-        _ => fill("{n} GB", &[("n", &tenths(n as f64 / 1e9))]),
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i < 5 {
+        v /= 1024.0;
+        i += 1;
     }
+    let units = [key("{n} B"), key("{n} KiB"), key("{n} MiB"), key("{n} GiB"), key("{n} TiB"), key("{n} PiB")];
+    let v = if i > 0 && v < 100.0 { tenths(v) } else { format!("{v:.0}") };
+    fill(units[i], &[("n", &v)])
 }
 /// Windows' errors in words that say what to do.
 fn explain(e: &io::Error) -> String {

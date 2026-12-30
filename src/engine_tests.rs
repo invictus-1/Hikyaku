@@ -1174,3 +1174,18 @@ fn a_move_cut_before_its_end_finishes_later() {
         .collect::<Vec<_>>();
     assert_eq!(left, [3, 4]);
 }
+/// As in the window and as Windows counts: 1,024 to a step.
+#[test]
+fn sizes_as_in_the_window() {
+    for (n, text) in [
+        (0, "0 B"),
+        (1023, "1023 B"),
+        (1024, "1.0 KiB"),
+        (1_000_000, "977 KiB"),
+        (5 << 30, "5.0 GiB"),
+        (420 << 30, "420 GiB"),
+        (1862 << 30, "1.8 TiB"),
+    ] {
+        assert_eq!(super::size_text(n), text);
+    }
+}
