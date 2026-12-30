@@ -57,12 +57,16 @@ fn main() {
         let log = c.log.lock().unwrap();
         let problem = log.iter().find(|e| e.status == "Failed");
         let refused = result.is_err();
-        println!(
-            "{:?} {:?}",
-            result.err(),
-            problem.map(|e| (&e.source, &e.detail))
-        );
-        std::process::exit(i32::from(refused || c.failed.load(Relaxed) > 0));
+        let bad = refused || c.failed.load(Relaxed) > 0;
+        // Torture throws away what is only printed, and has to say why one failed.
+        if bad {
+            eprintln!(
+                "resumed: {:?} {:?}",
+                result.err(),
+                problem.map(|e| (&e.source, &e.detail))
+            );
+        }
+        std::process::exit(i32::from(bad));
     }
     let word = |i: usize, or: &str| a.get(i).map_or(or, String::as_str).to_owned();
     let quoted = |s: String| format!("\"{s}\"");

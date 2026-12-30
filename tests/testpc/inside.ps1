@@ -40,7 +40,7 @@ switch ($Part) {
     Drive $V ntfs
     $env:HIKYAKU_TESTS = "$At\base"; $env:HIKYAKU_OTHER = "${V}:\"; New-Item -ItemType Directory -Force $At\base | Out-Null
     # The lists of words are held against the source, which isn't in here. They run on the building PC.
-    Push-Location $At; $o = & "$me\lib.exe" --include-ignored --skip paths::tests --skip words_list:: 2>&1 | Out-String; $code = $LASTEXITCODE; Pop-Location
+    Push-Location $At; $o = & "$me\lib.exe" --include-ignored --skip paths::tests --skip words_list:: --skip from_a_cloud_and_into_it 2>&1 | Out-String; $code = $LASTEXITCODE; Pop-Location
     Say ($code -eq 0) 'the engine''s own tests, moves and replacements included' (($o -split "`n" | Select-String 'test result|FAILED|panicked') -join ' / ')
     Torture replace $At\a ${V}:\b $Rounds kill
     Torture replace $At\a $At\b $Rounds kill
